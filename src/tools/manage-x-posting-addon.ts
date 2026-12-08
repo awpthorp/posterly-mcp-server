@@ -3,7 +3,7 @@ import type { PosterlyClient } from '../lib/api-client.js';
 import { mdKeyValue, mdSection, mdTitle } from '../lib/format.js';
 import { previewThenConfirm, readForPreview, validateArgs, type ToolContext } from '../lib/tool-runtime.js';
 
-const X_ADDON_DESCRIPTION = 'Buy an X posting add-on. action=buy: plan_code is x_posts_100 ($8/month, 100 extra posts), x_posts_250 ($18/month, 250), or x_posts_500 ($35/month, 500). Call without confirm to see the price. Show that price to the user. Nothing is charged on the preview. Then call again with confirm=true, the preview_id, and expected_addon_status, expected_plan_code, and expected_price_usd from the preview. Confirming returns a Stripe Checkout link. The card is charged only after the user pays on that page. If an add-on is already active, confirming opens the billing page for the workspace owner and does not buy a second plan. Read the allowance with get_x_posting_quota. Owner or admin. billing:write.';
+const X_ADDON_DESCRIPTION = 'Buy an X posting add-on. action=buy: plan_code is x_posts_500 ($15/month, 500 extra posts), x_posts_2000 ($59/month, 2000), or x_posts_6000 ($179/month, 6000). Call without confirm to see the price. Show that price to the user. Nothing is charged on the preview. Then call again with confirm=true, the preview_id, and expected_addon_status, expected_plan_code, and expected_price_usd from the preview. Confirming returns a Stripe Checkout link. The card is charged only after the user pays on that page. If an add-on is already active, confirming opens the billing page for the workspace owner and does not buy a second plan. Read the allowance with get_x_posting_quota. Owner or admin. billing:write.';
 
 type XAddonQuote = {
   mode?: string;
@@ -18,7 +18,7 @@ type XAddonQuote = {
 
 type BuyInput = {
   action: 'buy';
-  plan_code?: 'x_posts_100' | 'x_posts_250' | 'x_posts_500';
+  plan_code?: 'x_posts_500' | 'x_posts_2000' | 'x_posts_6000';
   workspace_id?: string;
   expected_addon_status?: string;
   expected_plan_code?: string | null;
@@ -53,7 +53,7 @@ export const manageXPostingAddonTool = {
   description: X_ADDON_DESCRIPTION,
   inputSchema: z.object({
     action: z.enum(['buy']).describe('buy: quote an X posting add-on, then open Checkout after the user agrees.'),
-    plan_code: z.enum(['x_posts_100', 'x_posts_250', 'x_posts_500']).optional().describe('Which add-on to buy. Not used when one is already active.'),
+    plan_code: z.enum(['x_posts_500', 'x_posts_2000', 'x_posts_6000']).optional().describe('Which add-on to buy. Not used when one is already active.'),
     workspace_id: z.string().optional().describe('Workspace ID from whoami, when the key is not already scoped.'),
     expected_addon_status: z.string().optional().describe('From the preview. The add-on status the quote was based on.'),
     expected_plan_code: z.string().nullable().optional().describe('From the preview. The current plan code, or null when there is none.'),

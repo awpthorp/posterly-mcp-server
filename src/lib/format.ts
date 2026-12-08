@@ -34,6 +34,44 @@ export function platformPostIdText(post: { platform_post_id?: unknown; metadata?
   return scalarText(asRecord(meta.bluesky).uri);
 }
 
+/**
+ * The published link, labelled. A TikTok post whose link is only the
+ * creator's profile (the API marks it url_type profile_fallback) never shows
+ * that profile as the post: it says the post link is not available and shows
+ * the profile on its own row.
+ */
+export function publishedLinkRows(post: {
+  platform_post_url?: unknown;
+  published_url?: unknown;
+  url_type?: unknown;
+  profile_url?: unknown;
+  permalink_resolution_status?: unknown;
+  mailchimp?: unknown;
+}): Array<[string, string]> {
+  // A Mailchimp post's link is its campaign in the customer's Mailchimp, not a published post.
+  const mailchimp = asRecord(post.mailchimp);
+  if (Object.keys(mailchimp).length > 0) {
+    const campaign = scalarText(mailchimp.campaign_url) || scalarText(post.platform_post_url);
+    return campaign ? [[MAILCHIMP_LINK_LABEL, campaign]] : [];
+  }
+  if (post.url_type === 'profile_fallback') {
+    const status = post.permalink_resolution_status;
+    const rows: Array<[string, string]> = [[
+      'Published URL',
+      status === 'resolved'
+        ? 'TikTok confirmed the post but has not shared a direct link yet. The profile link is shown instead.'
+        : status === 'pending'
+          ? 'Not available yet. TikTok has not shared the post link; posterly checks again for up to 7 days.'
+          : 'Not available. TikTok did not share a link to this post (it only does for posts that are publicly viewable).',
+    ]];
+    const profile = scalarText(post.profile_url);
+    if (profile) rows.push(['Profile URL (not the post)', profile]);
+    return rows;
+  }
+  const url = scalarText(post.published_url) || scalarText(post.platform_post_url);
+  return url ? [['Published URL', url]] : [];
+}
+
 /** Caller group and release ids already stored on the post. Order is stable and duplicates are dropped. */
 export function groupReleaseIds(post: { post_group_id?: unknown; metadata?: unknown }): string[] {
   const meta = asRecord(post.metadata);
@@ -105,7 +143,13 @@ export function inboxCommentContext(comment: unknown): { accountId?: string; cap
   return { accountId, caption: caption || undefined, link: link || undefined };
 }
 
-export function dashboardUrlForPost(post: Pick<Post, 'id' | 'scheduled_at'>): string {
+export function dashboardUrlForPost(post: Pick<Post, 'id' | 'scheduled_at'> & { status?: string | null; editor_url?: string | null }): string {
+  if (post.status === 'draft') {
+    if (typeof post.editor_url === 'string' && post.editor_url.trim()) {
+      return post.editor_url.trim();
+    }
+    return `${POSTERLY_APP_URL}/dashboard/composer?edit=${post.id}`;
+  }
   const baseUrl = isInCurrentMonth(post.scheduled_at) ? DASHBOARD_CALENDAR_URL : DASHBOARD_TABLE_URL;
   const url = new URL(baseUrl);
   url.searchParams.set('post_id', String(post.id));
@@ -133,6 +177,46 @@ export function starGlyphs(stars: unknown, estimated = false): string {
   const n = Math.max(0, Math.min(5, Math.round(Number(stars)) || 0));
   const glyphs = '★'.repeat(n) + '☆'.repeat(5 - n);
   return estimated ? `${glyphs} (est.)` : glyphs;
+}
+
+/**
+ * One line naming the timezone a slot result is in and where it came from
+ * (the API's timezone and timezone_source). When nothing was passed and
+ * nothing is saved the API falls back to UTC: that is said outright, with
+ * what to do about it, so UTC times are never read as the user's clock.
+ * The hosted and npm renderers keep this wording identical.
+ */
+export function slotTimeZoneNote(data: { timezone?: unknown; timezone_source?: unknown } | null | undefined): string | null {
+  const timezone = typeof data?.timezone === 'string' ? data.timezone.trim() : '';
+  if (!timezone) return null;
+  switch (data?.timezone_source) {
+    case 'requested':
+      return `Timezone: ${timezone} (the timezone you passed).`;
+    case 'workspace':
+      return `Timezone: ${timezone} (the workspace timezone; no timezone was passed).`;
+    case 'profile':
+      return `Timezone: ${timezone} (the user's saved timezone; no timezone was passed).`;
+    case 'utc':
+      return `Timezone: ${timezone} (FALLBACK: no timezone was passed and none is saved for this user or workspace). These local times are UTC, which is probably not the user's clock. Ask the user for their IANA timezone (for example Europe/London), call find_available_slot again with timezone, and save it with complete_onboarding (timezone only) so later calls use it.`;
+    default:
+      return `Timezone: ${timezone}.`;
+  }
+}
+
+/** The slot's calendar day in the slot timezone, so Date agrees with Local time. */
+export function slotLocalDate(value: string | null | undefined, timeZone: unknown): string {
+  if (!value) return 'n/a';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const options: Intl.DateTimeFormatOptions = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' };
+  if (typeof timeZone === 'string' && timeZone.trim()) {
+    try {
+      return date.toLocaleDateString('en-US', { ...options, timeZone: timeZone.trim() });
+    } catch {
+      // Unknown zone name: fall back to the default below.
+    }
+  }
+  return date.toLocaleDateString('en-US', options);
 }
 
 export function truncateText(value: string | null | undefined, max = 80): string {
@@ -299,6 +383,43 @@ export function mdLearnedVoice(learned: LearnedVoice | null | undefined): string
   ]);
 
   return body || null;
+}
+
+// Mailchimp wording. Mirrors lib/posts/published-status-copy.ts (this package cannot import the app).
+export const MAILCHIMP_DRAFT_CREATED_LABEL = 'Draft created in Mailchimp';
+export const MAILCHIMP_SENT_LABEL = 'Sent by Mailchimp';
+export const MAILCHIMP_CREATED_LABEL = 'Created in Mailchimp';
+export const MAILCHIMP_LINK_LABEL = 'Open in Mailchimp';
+
+/**
+ * What a Mailchimp post did, from the `mailchimp` field the posts API adds. A published Mailchimp post
+ * is a draft left in the customer's Mailchimp or an email that was sent, never a social post, so this
+ * never says "Published". Returns undefined for any other platform.
+ */
+export function mailchimpDeliveryText(mailchimp: unknown, status?: string | null): string | undefined {
+  const field = asRecord(mailchimp);
+  if (Object.keys(field).length === 0) return undefined;
+  if (field.result === 'sent') return MAILCHIMP_SENT_LABEL;
+  if (field.result === 'draft_created') return MAILCHIMP_DRAFT_CREATED_LABEL;
+  if (status === 'published') return MAILCHIMP_CREATED_LABEL;
+  const audience = scalarText(field.audience_name);
+  const contacts = typeof field.audience_contacts === 'number' ? ` (${field.audience_contacts.toLocaleString('en-US')} contacts)` : '';
+  return field.mode === 'send'
+    ? `Will be sent by Mailchimp${audience ? ` to "${audience}"${contacts}` : ''} at the scheduled time`
+    : `Will be saved as a draft in Mailchimp${audience ? ` for "${audience}"` : ''} at the scheduled time`;
+}
+
+/** The labelled delivery row for a Mailchimp post, or none for any other platform. */
+export function mailchimpDeliveryRows(post: { mailchimp?: unknown; status?: string | null }): Array<[string, string]> {
+  const text = mailchimpDeliveryText(post.mailchimp, post.status);
+  return text ? [['Mailchimp', text]] : [];
+}
+
+/** Stored status, with " (missed)" when the API flag says the time passed. A published Mailchimp post says what it did. */
+export function statusWithMissed(post: { status?: string | null; missed?: boolean | null; mailchimp?: unknown }): string {
+  const delivered = post.status === 'published' ? mailchimpDeliveryText(post.mailchimp, post.status) : undefined;
+  const label = delivered ? `✅ ${delivered}` : statusLabel(post.status);
+  return post.missed === true ? `${label} (missed)` : label;
 }
 
 export function statusLabel(status: string | null | undefined): string {
@@ -542,7 +663,7 @@ export function formatPostListPage(
     // The API post row carries account and brand IDs only (no joined names);
     // list_accounts and list_brands, or view=counts, resolve them.
     posts.map((post) => [
-      statusLabel(post.status),
+      statusWithMissed(post),
       code(String(post.id)),
       formatDateTimeInZone(post.scheduled_at, tz),
       post.post_type || 'post',

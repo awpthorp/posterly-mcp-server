@@ -59,7 +59,7 @@ export const generateImageTool = {
     thinking_level: z
       .enum(['minimal', 'high'])
       .optional()
-      .describe('Google flash/lite only. Gemini image quality control. minimal is fastest; high is for infographics, grounded scenes, and harder layouts. Pro reasons automatically. Overrides quality when both are set.'),
+      .describe('Google flash/lite only. Gemini image quality control. minimal is fastest; high is for infographics, grounded scenes, and harder layouts. Pro reasons automatically. Overrides quality when both are set. Thinking high does not change the credit price.'),
     reference_image_urls: z
       .array(z.string().url())
       .max(14)

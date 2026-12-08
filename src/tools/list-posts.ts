@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ListPostsParams, PosterlyClient } from '../lib/api-client.js';
 import { dashboardUrlForPostList, formatPostCounts, formatPostListPage } from '../lib/format.js';
 import { validateArgs, type ToolContext } from '../lib/tool-runtime.js';
-import { SUPPORTED_PLATFORM_INPUTS, SUPPORTED_PLATFORM_IDS } from '../generated/platform-manifest.js';
+import { SUPPORTED_PLATFORM_INPUTS, SUPPORTED_PLATFORM_IDS, EMAIL_PLATFORM_INPUTS } from '../generated/platform-manifest.js';
 
 type ListPostsInput = ListPostsParams & {
   view?: 'list' | 'counts';
@@ -13,7 +13,7 @@ type ListPostsInput = ListPostsParams & {
 
 export const LIST_POSTS_DESCRIPTION =
   'Posts in your workspaces, teammates\' too, per your role there (brand-locked seats only see their assigned brands). If workspace_id is omitted, this searches every workspace you belong to. ' +
-  'view=list (default): posts filtered by status (draft, scheduled, publishing, processing, awaiting_tiktok_publish, awaiting_manual, published, failed, paused, paused_due_to_token, paused_due_to_billing, or missed), platform, account_id, workspace_id, brand_id, group_id, release_id, approval_status, approval_waiting_on, and a scheduled date range: scheduled_from (inclusive) and scheduled_to (a plain date includes that whole day), read in timezone (IANA, default UTC; also the zone times are shown in). status=missed is posts that failed, scheduled posts whose scheduled time is already past, and posts a publishing pause held past their time. group_id matches the caller group (including post_group_id). release_id matches that release only. Returns limit posts (default 20, max 200) starting at offset; with a date range the order defaults to oldest first (order=asc|desc). ' +
+  'view=list (default): posts filtered by status, platform, account_id, workspace_id, brand_id, group_id, release_id, approval_status, approval_waiting_on, and a scheduled date range: scheduled_from (inclusive) and scheduled_to (a plain date includes that whole day), read in timezone (IANA, default UTC; also the zone times are shown in). Returns limit posts (default 20, max 200) starting at offset; with a date range the order defaults to oldest first (order=asc|desc). ' +
   'The output always says whether every matching post was shown. If it says more are available, call again with the offset it gives and keep paging until all are shown before drawing any conclusion about totals, gaps, or how busy a client is. ' +
   'view=counts (scheduled_from and scheduled_to required, up to 366 days): exact totals per day, status, account, and brand for the same filters (limit, offset, and order are ignored); use it for "how many" or "is this month full" questions. ' +
   'Each post includes approval.pending_client_approval.';
@@ -29,7 +29,7 @@ export const listPostsTool = {
     status: z
       .string()
       .optional()
-      .describe('Stored post status (draft, scheduled, publishing, processing, awaiting_tiktok_publish, awaiting_manual, published, failed, paused, paused_due_to_token, paused_due_to_billing, or missed). paused_due_to_token is a reconnect pause and paused_due_to_billing is a billing pause. missed: failed, still scheduled after the scheduled time, or held by a publishing pause past it.'),
+      .describe('Stored post status (draft, scheduled, publishing, processing, awaiting_tiktok_publish, awaiting_manual, published, failed, paused, paused_due_to_token, paused_due_to_billing, or missed). paused_due_to_token is a reconnect pause and paused_due_to_billing is a billing pause. missed is a filter, not a stored status: a scheduled post that is still scheduled 10 minutes after its time (the publish sweep runs every 5 minutes, plus the same wait for a late sweep). A reaper reset or an auto-retry requeue keeps a row off this list for those same 10 minutes. A fresh edit does not. Also an awaiting_manual story whose time has been reached, or a workspace or brand publishing pause whose scheduled time has been reached. Each row keeps its stored status and has missed true or false. Failed is its own status. Queued is not missed.'),
     group_id: z
       .string()
       .optional()
@@ -39,7 +39,7 @@ export const listPostsTool = {
       .optional()
       .describe('Caller release id. Matches release_id only.'),
     platform: z
-      .enum(SUPPORTED_PLATFORM_INPUTS)
+      .enum([...SUPPORTED_PLATFORM_INPUTS, ...EMAIL_PLATFORM_INPUTS])
       .optional()
       .describe(`Filter by platform: ${SUPPORTED_PLATFORM_IDS.join(', ')}.`),
     account_id: z

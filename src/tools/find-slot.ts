@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { PosterlyClient } from '../lib/api-client.js';
-import { formatDate, formatIsoTimestamp, mdEmpty, mdTable, mdTitle, starGlyphs } from '../lib/format.js';
+import { formatIsoTimestamp, mdEmpty, mdTable, mdTitle, slotLocalDate, slotTimeZoneNote, starGlyphs } from '../lib/format.js';
 
 const SUGGESTED_BASIS_LABELS: Record<string, string> = {
   yours: 'Based on your posts',
@@ -8,10 +8,13 @@ const SUGGESTED_BASIS_LABELS: Record<string, string> = {
   default: 'Good default',
 };
 
+const SLOT_SCHEDULE_HINT = 'Pass the UTC value to create_post as scheduled_at.';
+const SLOT_UNKNOWN_TIMEZONE_HINT = 'Local time uses the timezone you passed, or, if you left it out, the saved timezone, then UTC.';
+
 export const findSlotTool = {
   name: 'find_available_slot',
   description:
-    'Find available time slots for posting. Respects a 1-hour gap between posts and preferred hours (8am-10pm in the given timezone). Returns up to 10 slots. IMPORTANT: pass a timezone explicitly - default is America/New_York and slots will be off if the user is elsewhere. Each slot includes the UTC instant to pass as scheduled_at. Pass workspace_id to only avoid collisions with posts in that workspace. strategy "best_engagement" (needs account_ids) ranks the next 7 days by when these accounts get the most engagement, with a 1-5 star rating and a reason per slot.',
+    'Find available time slots for posting. Respects a 1-hour gap between posts and preferred hours (8am-10pm in the given timezone). Returns up to 10 slots. Without timezone it uses the saved user timezone (in a shared workspace, the timezone of that workspace first), then UTC; the result names the timezone used and where it came from, and says so when it fell back to UTC. Each slot includes the UTC instant to pass as scheduled_at. Pass workspace_id to only avoid collisions with posts in that workspace. strategy "best_engagement" (needs account_ids) ranks the next 7 days by when these accounts get the most engagement, with a 1-5 star rating and a reason per slot.',
   inputSchema: z.object({
     account_ids: z
       .array(z.string())
@@ -20,7 +23,7 @@ export const findSlotTool = {
     timezone: z
       .string()
       .optional()
-      .describe('IANA timezone (e.g. Asia/Dubai, Europe/London). Defaults to America/New_York - pass the user\'s actual timezone or slots will be wrong.'),
+      .describe('IANA timezone (e.g. Asia/Dubai, Europe/London). Defaults to the saved user timezone (in a shared workspace, the timezone of that workspace first), then UTC.'),
     count: z
       .number()
       .min(1)
@@ -62,10 +65,12 @@ export const findSlotTool = {
       if (slots.length === 0) {
         return mdEmpty('suggested slots', 'No suggested slots are free in the next 7 days.');
       }
+      const timeZoneNote = slotTimeZoneNote(result);
       const basis = result.basis_label || SUGGESTED_BASIS_LABELS[result.basis] || 'Good default';
       return [
         mdTitle(`Best times to post (${slots.length})`),
-        `Basis: ${basis}${result.timezone ? ` (${result.timezone})` : ''}`,
+        `Basis: ${basis}`,
+        ...(timeZoneNote ? [timeZoneNote] : []),
         // local_time already carries the date in the requested timezone, so
         // no separate Date column (a machine-local date could disagree).
         mdTable(
@@ -81,24 +86,27 @@ export const findSlotTool = {
       ].join('\n\n');
     }
 
-    const slots = await client.findAvailableSlots(input);
+    const result = await client.findAvailableSlots(input);
+    const slots = result.slots;
 
     if (slots.length === 0) {
       return mdEmpty('available slots', 'No available posting slots were found in the next 14 days.');
     }
 
+    const timeZoneNote = slotTimeZoneNote(result);
     return [
       mdTitle(`Available posting slots (${slots.length})`),
+      ...(timeZoneNote ? [timeZoneNote] : []),
       mdTable(
         ['Option', 'Local time', 'Date', 'UTC'],
         slots.map((slot, index) => [
           index + 1,
           slot.local_time,
-          formatDate(slot.time),
+          slotLocalDate(slot.time, result.timezone),
           formatIsoTimestamp(slot.time),
         ]),
       ),
-      'Pass the UTC value to create_post as scheduled_at. Local time uses the timezone you passed. If you left timezone out, that zone is America/New_York.',
+      timeZoneNote ? SLOT_SCHEDULE_HINT : `${SLOT_SCHEDULE_HINT} ${SLOT_UNKNOWN_TIMEZONE_HINT}`,
     ].join('\n\n');
   },
 };

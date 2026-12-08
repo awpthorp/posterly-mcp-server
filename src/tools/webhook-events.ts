@@ -17,6 +17,7 @@ export const WEBHOOK_EVENTS = [
   'approval.changes_requested',
   'approval.rejected',
   'approval.commented',
+  'connect_link.completed',
 ] as const;
 
 export const webhookEventSchema = z.enum(WEBHOOK_EVENTS);

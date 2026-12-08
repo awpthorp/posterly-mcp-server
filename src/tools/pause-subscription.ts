@@ -14,7 +14,7 @@ function formatPaused(result: PauseSubscriptionResponse): string {
 export const pauseSubscriptionTool = {
   name: 'pause_subscription',
   description:
-    "Pause the authenticated user's posterly subscription for 30 days (one pause allowed per 90-day cooldown). Billing action; requires the billing:write scope. Only call after the user explicitly confirms.",
+    "Pause the authenticated user's posterly subscription for 30 days (one pause allowed per 90-day cooldown). A free trial cannot be paused (409 trial_not_pausable). Billing action; requires the billing:write scope. Only call after the user explicitly confirms.",
   inputSchema: z.object({
     confirm: z.literal(true).describe('Must be true after the user explicitly confirms pausing the subscription.'),
   }),

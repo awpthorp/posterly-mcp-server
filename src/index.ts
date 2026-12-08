@@ -18,6 +18,7 @@ import { getAgentSignupInfoTool } from './tools/get-agent-signup-info.js';
 import { getSignupSessionTool } from './tools/get-signup-session.js';
 import { startSignupTool } from './tools/start-signup.js';
 import { whoamiTool } from './tools/whoami.js';
+import { completeOnboardingTool } from './tools/complete-onboarding.js';
 import { listAccountsTool } from './tools/list-accounts.js';
 import { disconnectAccountTool } from './tools/disconnect-account.js';
 import { connectAccountTool } from './tools/connect-account.js';
@@ -31,6 +32,7 @@ import { managePublishingPauseTool } from './tools/manage-publishing-pause.js';
 import { getCreditsTool } from './tools/get-credits.js';
 import { posterlyStatusTool } from './tools/posterly-status.js';
 import { getSubscriptionTool } from './tools/get-subscription.js';
+import { managePlanTool } from './tools/manage-plan.js';
 import { cancelSubscriptionTool } from './tools/cancel-subscription.js';
 import { pauseSubscriptionTool } from './tools/pause-subscription.js';
 import { resumeSubscriptionTool } from './tools/resume-subscription.js';
@@ -113,6 +115,7 @@ const STDIO_TOOLS: ToolModule[] = [
   startSignupTool,
   getSignupSessionTool,
   whoamiTool,
+  completeOnboardingTool,
   listAccountsTool,
   disconnectAccountTool,
   connectAccountTool,
@@ -125,6 +128,7 @@ const STDIO_TOOLS: ToolModule[] = [
   managePublishingPauseTool,
   getCreditsTool,
   getSubscriptionTool,
+  managePlanTool,
   cancelSubscriptionTool,
   pauseSubscriptionTool,
   resumeSubscriptionTool,
@@ -225,7 +229,12 @@ const client = new PosterlyClient();
 // The SDK only learns the connected client's identity (e.g. "claude-ai",
 // "chatgpt") once the initialize handshake completes, so this is a resolver
 // read fresh on every request rather than a value captured once here.
-setMcpClientNameResolver(() => server.server.getClientVersion()?.name);
+setMcpClientNameResolver(() => {
+  const info = server.server.getClientVersion();
+  if (!info?.name) return undefined;
+  const version = typeof info.version === 'string' ? info.version.trim() : '';
+  return version ? `${info.name}/${version}` : info.name;
+});
 
 // Old tools' exact input schemas, keyed by alias name, from the merged tool
 // modules that replaced them.

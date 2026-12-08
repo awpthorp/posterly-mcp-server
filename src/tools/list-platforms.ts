@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ConnectOption, PosterlyClient } from '../lib/api-client.js';
-import { ALL_PLATFORM_INPUTS, CONNECT_INPUTS, PLANNED_PLATFORM_IDS, SUPPORTED_PLATFORM_IDS } from '../generated/platform-manifest.js';
+import { ALL_PLATFORM_INPUTS, CONNECT_INPUTS, EMAIL_CONNECT_INPUTS, EMAIL_PLATFORM_INPUTS, PLANNED_PLATFORM_IDS, SUPPORTED_PLATFORM_IDS } from '../generated/platform-manifest.js';
 import { validateArgs, type ToolContext } from '../lib/tool-runtime.js';
 
 type ListPlatformsInput = {
@@ -27,11 +27,11 @@ export const listPlatformsTool = {
       .optional()
       .describe('view=schema: connected account ID from list_accounts. Preferred because it returns account context.'),
     platform: z
-      .enum(ALL_PLATFORM_INPUTS)
+      .enum([...ALL_PLATFORM_INPUTS, ...EMAIL_PLATFORM_INPUTS])
       .optional()
-      .describe(`view=schema: platform ID such as ${SUPPORTED_PLATFORM_IDS.join(', ')}. Set include_planned to inspect planned providers.`),
+      .describe(`view=schema: platform ID such as ${SUPPORTED_PLATFORM_IDS.join(', ')}. Set include_planned to inspect planned providers. mailchimp (an email tool, rolling out) is listed only for accounts that have it.`),
     target: z
-      .enum(CONNECT_INPUTS)
+      .enum([...CONNECT_INPUTS, ...EMAIL_CONNECT_INPUTS])
       .optional()
       .describe('view=connect_link: connection target such as instagram, meta, linkedin_page, twitter, x, google_business, telegram, reddit, or wordpress. Omit to list live connection targets.'),
     workspace_id: z
@@ -51,11 +51,11 @@ export const listPlatformsTool = {
   legacySchemas: {
     get_platform_schema: z.object({
       account_id: z.string().optional(),
-      platform: z.enum(ALL_PLATFORM_INPUTS).optional(),
+      platform: z.enum([...ALL_PLATFORM_INPUTS, ...EMAIL_PLATFORM_INPUTS]).optional(),
       include_planned: z.boolean().optional(),
     }),
     get_connect_link: z.object({
-      platform: z.enum(CONNECT_INPUTS).optional(),
+      platform: z.enum([...CONNECT_INPUTS, ...EMAIL_CONNECT_INPUTS]).optional(),
       workspace_id: z.string().optional(),
       include_planned: z.boolean().optional(),
       debug: z.boolean().optional(),
@@ -77,7 +77,13 @@ async function platforms(client: PosterlyClient, input: ListPlatformsInput): Pro
     return `• ${platform.label} (${platform.id}): ${platform.status}; post types: ${platform.post_types.join(', ') || 'n/a'}; helpers: ${helperCount}; analytics: ${platform.analytics_supported ? 'yes' : 'no'}`;
   });
 
-  return `posterly platforms (${result.platforms.length}):\n${lines.join('\n')}`;
+  // Email tools (Mailchimp) are listed with their own group and never counted as social platforms.
+  const emailPlatforms = result.platforms.filter((platform) => (platform as { group?: string }).group === 'email');
+  const socialCount = result.platforms.length - emailPlatforms.length;
+  const emailNote = emailPlatforms.length > 0
+    ? `\nIncludes ${emailPlatforms.map((platform) => platform.label).join(', ')}, an email tool and not one of the ${socialCount} platforms in this count.`
+    : '';
+  return `posterly platforms (${socialCount}):${emailNote}\n${lines.join('\n')}`;
 }
 
 async function platformSchema(client: PosterlyClient, input: ListPlatformsInput): Promise<string> {

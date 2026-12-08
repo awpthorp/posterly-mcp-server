@@ -72,8 +72,10 @@ export interface PreviewStep {
   nonce: boolean;
   /** The old tool's refusal when confirm is missing, for alias calls. */
   legacyRefusal: string;
+  /** Optional custom refusal when verification fails with 'mismatch'. */
+  mismatchMessage?: string;
   ctx: ToolContext;
-  /** What will change (may make one read request; must not throw). */
+  /** What will change (may make one read request; if it throws, no preview_id is issued). */
   describe: () => Promise<string>;
   run: () => Promise<string>;
 }
@@ -92,13 +94,19 @@ export async function previewThenConfirm(step: PreviewStep): Promise<string> {
   }
   const binding = { userId: STDIO_PREVIEW_USER, tool: step.tool, action: step.action, args: canonicalArgs(args) };
   if (args.confirm !== true) {
+    const body = await step.describe();
     const previewId = ctx.previews.create(binding);
-    return formatPreview(await step.describe(), previewId, step.tool);
+    return formatPreview(body, previewId, step.tool);
   }
   const token = args.preview_id;
   if (typeof token !== 'string' || !token) throw new Error(previewFailureMessage('missing'));
   const verified = ctx.previews.verify(token, binding);
-  if (!verified.ok) throw new Error(previewFailureMessage(verified.reason));
+  if (!verified.ok) {
+    if (verified.reason === 'mismatch' && step.mismatchMessage) {
+      throw new Error(step.mismatchMessage);
+    }
+    throw new Error(previewFailureMessage(verified.reason));
+  }
   if (step.nonce && !ctx.previews.claimOnce(token, verified.exp)) throw new Error(previewFailureMessage('used'));
   return step.run();
 }

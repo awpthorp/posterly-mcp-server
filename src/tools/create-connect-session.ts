@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ConnectSession, PosterlyClient } from '../lib/api-client.js';
 import { DASHBOARD_CONNECT_URL, formatConnectedAccounts, formatLocalDateTime } from '../lib/format.js';
-import { CONNECT_INPUTS } from '../generated/platform-manifest.js';
+import { CONNECT_INPUTS, EMAIL_CONNECT_INPUTS } from '../generated/platform-manifest.js';
 
 export const createConnectSessionTool = {
   name: 'create_connect_session',
@@ -9,8 +9,8 @@ export const createConnectSessionTool = {
     'Create a short-lived posterly dashboard handoff session for connecting a social account. Send the secure connection URL to the user, then poll list_accounts with view=connect_session to narrate progress. Do not ask for social media passwords or OAuth codes; posterly handles those browser steps.',
   inputSchema: z.object({
     platform: z
-      .enum(CONNECT_INPUTS)
-      .describe('Connection target such as instagram, meta, linkedin_page, twitter, google_business, telegram, bluesky, discord, mastodon, devto, hashnode, wordpress, or lemmy.'),
+      .enum([...CONNECT_INPUTS, ...EMAIL_CONNECT_INPUTS])
+      .describe('Connection target such as instagram, meta, linkedin_page, twitter, google_business, telegram, bluesky, discord, mastodon, devto, hashnode, wordpress, or lemmy. mailchimp is an email tool, not a social platform, and is rolling out to a few accounts first.'),
     workspace_id: z
       .string()
       .optional()

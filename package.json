@@ -1,6 +1,6 @@
 {
   "name": "posterly-mcp-server",
-  "version": "0.55.1",
+  "version": "0.71.5",
   "mcpName": "io.github.awpthorp/posterly",
   "description": "MCP server for posterly: schedule and publish social media posts across 18 platforms from any MCP client (Claude, ChatGPT, Cursor, Windsurf, Cline, and more)",
   "license": "MIT",
@@ -43,10 +43,11 @@
     "test:annotations": "npm run build && node scripts/test-tool-annotations.mjs",
     "test:payloads": "npm run build && node scripts/test-payload-builders.mjs",
     "test:client-header": "npm run build && node scripts/test-client-header-sanitization.mjs",
-    "test:alias-transport": "npm run build && node scripts/test-alias-transport.mjs"
+    "test:alias-transport": "npm run build && node scripts/test-alias-transport.mjs",
+    "test:local-upload-guard": "npm run build && node scripts/test-local-upload-guard.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.27.1",
+    "@modelcontextprotocol/sdk": "1.32.1",
     "zod": "^3.24.0"
   },
   "devDependencies": {

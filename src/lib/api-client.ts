@@ -1,7 +1,21 @@
-import { readFile } from 'fs/promises';
-import { resolve } from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { filenameForDetectedType, readConfinedLocalMedia } from './local-upload-guard.js';
+import { readMailchimpSendNotConfirmed, type MailchimpSendPreviewInfo } from './mailchimp-send.js';
+
+/**
+ * The REST API refused a Mailchimp email set to send because it was not confirmed. create_post and
+ * update_post catch this and show the preview; for any other caller it is an ordinary error with the
+ * API's message (which names the audience and its contact count).
+ */
+export class MailchimpSendNotConfirmedError extends Error {
+  readonly info: MailchimpSendPreviewInfo;
+  constructor(info: MailchimpSendPreviewInfo, message: string) {
+    super(message);
+    this.name = 'MailchimpSendNotConfirmedError';
+    this.info = info;
+  }
+}
 
 interface ToolCallContext {
   toolName: string;
@@ -101,6 +115,8 @@ export interface BrandProfile {
   updated_at?: string | null;
   source: 'canonical' | 'legacy';
   learned_voice?: LearnedVoice[];
+  /** Saved Visual identity: exact colours by role, fonts, logo URLs. Absent on older servers. */
+  visual_identity?: Record<string, unknown>;
 }
 
 export interface LearnedVoice {
@@ -221,23 +237,46 @@ export interface ApiPostCreator {
   source_label: string | null;
 }
 
+/** Who last edited a post: where from, and a name or API key label. Never a secret. */
+export interface ApiPostEditor {
+  source: string;
+  source_label?: string | null;
+  name?: string | null;
+  api_key_id?: string | null;
+  api_key_name?: string | null;
+}
+
 export interface Post {
   id: number;
   content: string;
   scheduled_at: string;
   created_at?: string | null;
   updated_at?: string | null;
+  /** Counts edits. Send it back as expected_version when updating so a newer edit is never overwritten. */
+  edit_version?: number;
+  last_edited_at?: string | null;
+  last_edited_by?: ApiPostEditor | null;
   created_by?: ApiPostCreator | null;
   social_account_id: string;
   media_url?: string;
   media_urls?: string[];
   status: string;
+  /** Direct composer edit link returned on create (e.g. /dashboard/composer?edit=<id>). */
+  editor_url?: string;
+  /** True when the row matches the missed filter. status stays the stored value. */
+  missed?: boolean;
   post_type?: string;
   platform?: string | string[] | null;
   post_group_id?: string | null;
   platform_post_id?: string | null;
   failure?: { message?: string | null; code?: string | null; platform?: string | null; at?: string | null } | null;
   platform_post_url?: string;
+  /** TikTok only: the direct post URL, or null when only the profile is known. */
+  published_url?: string | null;
+  url_type?: 'post' | 'profile_fallback' | null;
+  url_verified?: boolean;
+  profile_url?: string | null;
+  permalink_resolution_status?: 'resolved' | 'pending' | 'unavailable' | null;
   published_at?: string;
   workspace_id?: string | null;
   metadata?: Record<string, unknown> | null;
@@ -247,6 +286,17 @@ export interface Post {
   brand_id?: string | null;
   content_plan_id?: string | null;
   approval?: ApiPostApproval;
+  /** Mailchimp posts only: whether the email is a draft or a send, the audience, the result and the campaign link. */
+  mailchimp?: {
+    mode?: 'draft' | 'send';
+    audience_id?: string | null;
+    audience_name?: string | null;
+    audience_contacts?: number | null;
+    result?: 'draft_created' | 'sent' | null;
+    delivery?: string | null;
+    campaign_url?: string | null;
+    campaign_url_label?: string | null;
+  } | null;
 }
 
 /** Filters shared by GET /posts and GET /posts/counts. */
@@ -324,6 +374,8 @@ export interface InstagramPostSettings {
   reel_thumb_offset?: number;
   is_ai_generated?: boolean;
   audio_id?: string;
+  audio_volume?: number;
+  video_volume?: number;
   caption_addon?: {
     type?: 'none' | 'poll' | 'comment_prompt';
     kind?: 'none' | 'poll' | 'comment_prompt';
@@ -349,6 +401,7 @@ export type CreatePostPayload = {
   platform?: string;
   caption: string;
   scheduled_at?: string;
+  status?: 'draft' | 'scheduled';
   post_type?: string;
   media_url?: string;
   media_urls?: string[];
@@ -358,12 +411,16 @@ export type CreatePostPayload = {
   reel_cover_method?: string;
   reel_thumb_offset?: number;
   workspace_id?: string;
+  /** Set by the tool after a verified preview of a Mailchimp send. Never supplied by the agent. */
+  confirm_send?: true;
 };
 
 export type CreatePostResponse = {
   post: Post;
   workspace: { id: string; name: string; is_personal: boolean; resolved_from: 'explicit' | 'account' | 'personal' };
   warnings?: Array<{ code: string; message: string }>;
+  replayed?: boolean;
+  deduplicated?: boolean;
 };
 
 export type ValidatePostResponse = {
@@ -375,9 +432,12 @@ export type ValidatePostResponse = {
     post_type: string;
     scheduled_at: string;
     workspace_id: string | null;
+    brand_id?: string | null;
   };
   warnings: Array<{ code: string; message: string }>;
   would_create: { status: string };
+  /** Present only when the call asked for brand_compliance. Advisory. */
+  brand_compliance?: Record<string, unknown>;
 };
 
 export type AgentFeedbackPayload = {
@@ -615,6 +675,7 @@ export type CreateApiKeyPayload = {
   name?: string;
   scopes?: ApiKeyScope[];
   workspace_id?: string;
+  workspace_client_id?: string;
   expires_in_days?: number;
   confirm: true;
 };
@@ -627,6 +688,7 @@ export type CreateApiKeyResponse = {
     key_prefix: string;
     scopes: ApiKeyScope[];
     workspace_id?: string | null;
+    workspace_client_id?: string | null;
     expires_at?: string | null;
     created_at: string;
   };
@@ -778,6 +840,9 @@ export type UpgradeQuote = {
   charge_today_cents: number;
   charge_today: string;
   currency: string;
+  /** Unix seconds the quote was priced at. Confirm with it and expected_amount_cents = charge_today_cents. */
+  proration_date: number;
+  quote_expires_at: string | null;
   current_recurring_cents: number | null;
   new_recurring_cents: number;
   new_recurring: string;
@@ -785,6 +850,10 @@ export type UpgradeQuote = {
   account_limit_after: number;
   included_credits_before: number;
   included_credits_after: number;
+  api_addon_note?: string;
+  combined_recurring_cents?: number;
+  combined_recurring?: string;
+  includes_api_addon?: boolean;
 };
 
 export type UpgradeQuoteResponse = {
@@ -875,6 +944,9 @@ export type ExtraAccountsQuote = {
   charge_today_cents: number;
   charge_today: string;
   currency: string;
+  /** Unix seconds the quote was priced at. Confirm with it and expected_amount_cents = charge_today_cents. */
+  proration_date: number;
+  quote_expires_at: string | null;
 };
 
 export type ExtraAccountsQuoteResponse = {
@@ -949,6 +1021,16 @@ export interface Slot {
   local_time: string;
 }
 
+/** Where a slot response's timezone came from when the caller passed none. */
+export type SlotTimezoneSource = 'requested' | 'workspace' | 'profile' | 'utc';
+
+export interface AvailableSlotsResponse {
+  slots: Slot[];
+  /** The timezone local_time is in. Missing from older API deployments. */
+  timezone?: string;
+  timezone_source?: SlotTimezoneSource;
+}
+
 export type SuggestedSlotBasis = 'yours' | 'platform' | 'default';
 
 export interface SuggestedSlot extends Slot {
@@ -969,6 +1051,7 @@ export interface SuggestedTimesWeeklyRating {
 
 export interface SuggestedSlotsResponse {
   timezone: string;
+  timezone_source?: SlotTimezoneSource;
   basis: SuggestedSlotBasis;
   basis_label: string;
   slots: SuggestedSlot[];
@@ -983,6 +1066,18 @@ export interface Workspace {
   is_personal: boolean;
   timezone?: string | null;
   role?: string;
+}
+
+export interface CompleteOnboardingResponse {
+  saved: { name: string | null; name_adjusted: boolean; timezone: string | null; onboarding_completed: boolean };
+  onboarding: {
+    completed: boolean;
+    next_step: string;
+    next_step_label: string;
+    instruction: string;
+    profile?: { name: string | null; timezone: string | null };
+    accounts_connected?: number;
+  } | null;
 }
 
 export interface WhoamiOnboarding {
@@ -1231,6 +1326,14 @@ export interface ActivityItem {
   metadata?: Record<string, unknown> | null;
   context?: Record<string, unknown> | null;
   created_at: string;
+  /** Edit history: where the change came from and who made it. Null on older entries. */
+  source?: string | null;
+  source_label?: string | null;
+  actor_type?: 'user' | 'api_key' | 'guest' | 'system' | null;
+  actor_name?: string | null;
+  api_key_id?: string | null;
+  api_key_name?: string | null;
+  changes?: Record<string, { from?: unknown; to?: unknown }> | null;
 }
 
 export interface ActivityResponse {
@@ -1434,6 +1537,23 @@ export interface PublicSignupPaymentAgentWallet {
 // Describes the Stripe-hosted Checkout session itself so an agent with its own
 // approved payment credential (for example a Link agent wallet) can pay it
 // directly. null once payment is confirmed or checkout has expired.
+/** Recurring price once the free trial ends (or from today when there is no trial). */
+export interface PublicSignupRecurringCharge {
+  amount_cents?: number;
+  amount_display?: string;
+  currency?: string;
+  interval?: string;
+  items?: Array<{ name?: string; amount_cents?: number }>;
+  /** Days until the first charge: the trial length, or 0 when Checkout charges today. */
+  first_charge_in_days?: number;
+  /** 0 on a trial, the full first period when the account already had a trial. */
+  charged_today_cents?: number;
+  price_source?: string;
+  /** One plain sentence for the agent to relay to the person. */
+  description?: string;
+  [key: string]: unknown;
+}
+
 export interface PublicSignupPayment {
   amount?: number | null;
   currency?: string;
@@ -1449,7 +1569,20 @@ export interface PublicSignupPayment {
   checkout_redirect_url?: string;
   pay_with?: string;
   agent_wallet?: PublicSignupPaymentAgentWallet;
+  after_trial?: PublicSignupRecurringCharge | null;
   [key: string]: unknown;
+}
+
+/**
+ * One line with the price after the trial, from the server's own sentence.
+ * Empty when the server did not send one (older deployments), so the tool
+ * never invents a price.
+ */
+export function signupRecurringChargeLine(
+  afterTrial: PublicSignupRecurringCharge | null | undefined,
+): string {
+  const description = typeof afterTrial?.description === 'string' ? afterTrial.description.trim() : '';
+  return description ? `Price: ${description}` : '';
 }
 
 /** True when this signup Checkout is the card-backed free trial (nothing due today). */
@@ -1715,7 +1848,7 @@ export class PosterlyClient {
     method: string,
     path: string,
     body?: unknown,
-    options?: { acceptConfirmationPreview?: boolean },
+    options?: { acceptConfirmationPreview?: boolean; idempotencyKey?: string | null },
   ): Promise<T> {
     this.requireApiKey();
 
@@ -1733,6 +1866,10 @@ export class PosterlyClient {
     const clientLabel = clientName ? sanitizeClientHeaderValue(clientName) : '';
     if (clientLabel) {
       headers['X-Posterly-Client'] = clientLabel;
+      headers['X-Client-Label'] = clientLabel;
+    }
+    if (options?.idempotencyKey) {
+      headers['Idempotency-Key'] = options.idempotencyKey;
     }
 
     const init: RequestInit = { method, headers };
@@ -1753,6 +1890,10 @@ export class PosterlyClient {
       if (options?.acceptConfirmationPreview && res.status === 400 && err?.requires_confirmation === true) {
         return err as T;
       }
+      // A Mailchimp email set to send that was not confirmed: the create and update tools turn this
+      // into a preview that names the audience (see mailchimp-send.ts). Any other caller gets an ordinary error.
+      const unconfirmedSend = readMailchimpSendNotConfirmed(res.status, err);
+      if (unconfirmedSend) throw new MailchimpSendNotConfirmedError(unconfirmedSend, formatApiError(res, err));
       throw new Error(formatApiError(res, err));
     }
 
@@ -1795,6 +1936,11 @@ export class PosterlyClient {
     return this.request<Whoami>('GET', '/whoami');
   }
 
+  /** Issue #1683: save onboarding About you (name, IANA timezone) and mark it complete. */
+  async completeOnboarding(data: { name?: string; timezone?: string; complete?: boolean }): Promise<CompleteOnboardingResponse> {
+    return this.request<CompleteOnboardingResponse>('POST', '/onboarding', data);
+  }
+
   async listApiKeys(): Promise<{ api_keys: Array<{ id: string; name: string; key_prefix: string; scopes: string[]; created_at: string; last_used_at: string | null }> }> {
     return this.request('GET', '/api-keys');
   }
@@ -1814,8 +1960,11 @@ export class PosterlyClient {
   async inviteWorkspaceMember(
     workspaceId: string,
     data: { email: string; role: WorkspaceMemberRole; brand_ids?: string[]; resend?: boolean } & WorkspaceMemberConfirmFields,
+    options?: { idempotencyKey?: string | null },
   ): Promise<WorkspaceMemberChangeResponse> {
-    return this.request('POST', `/workspaces/${encodeURIComponent(workspaceId)}/members`, data);
+    return this.request('POST', `/workspaces/${encodeURIComponent(workspaceId)}/members`, data, {
+      idempotencyKey: options?.idempotencyKey,
+    });
   }
 
   async updateWorkspaceMember(
@@ -1874,6 +2023,18 @@ export class PosterlyClient {
     return this.request('GET', '/subscription');
   }
 
+  async listPlans(): Promise<Record<string, unknown>> {
+    return this.request('GET', '/subscription/plans');
+  }
+
+  async createPlanConfirmLink(data: {
+    intent: 'start_paid_now' | 'change_plan';
+    tier?: string;
+    interval?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.request('POST', '/subscription/plans', data);
+  }
+
   async getCredits(): Promise<CreditsSummaryResponse> {
     return this.request('GET', '/credits');
   }
@@ -1899,19 +2060,28 @@ export class PosterlyClient {
   }
 
   /** Exact price of a plan upgrade; charges nothing. */
-  async quoteUpgrade(data: { tier: SubscriptionTierName; interval?: 'month' | 'year'; workspace_id?: string }): Promise<UpgradeQuoteResponse> {
+  async quoteUpgrade(data: { tier: SubscriptionTierName; interval?: 'month' | 'year'; workspace_id?: string; add_api_addon?: boolean }): Promise<UpgradeQuoteResponse> {
     return this.request('POST', '/subscription/upgrade', { ...data, dry_run: true });
   }
 
-  /** Applies the upgrade and charges the saved card. Only call after a quote was shown and approved. */
+  /**
+   * Applies the upgrade and charges the saved card. Only call after a quote was shown and approved.
+   * The API charges only the quoted amount: 400 expected_amount_required without it, 409 quote_changed
+   * when the price or quote moved.
+   */
   async upgradeSubscription(data: {
     tier: SubscriptionTierName;
     interval?: 'month' | 'year';
     request_id?: string;
     workspace_id?: string;
+    /** The quote's charge_today_cents. */
+    expected_amount_cents: number;
+    /** The quote's proration_date. */
+    proration_date: number;
     /** What the quote was based on; the API answers 409 quote_stale when the live values differ. */
     expected_current_tier?: SubscriptionTierName;
     expected_interval?: UpgradeInterval;
+    add_api_addon?: boolean;
   }): Promise<UpgradeSubscriptionResponse> {
     return this.request('POST', '/subscription/upgrade', data);
   }
@@ -1921,11 +2091,19 @@ export class PosterlyClient {
     return this.request('POST', '/subscription/extra-accounts', { ...data, dry_run: true });
   }
 
-  /** Applies the change and charges the saved card. Only call after a quote was shown and approved. */
+  /**
+   * Applies the change and charges the saved card. Only call after a quote was shown and approved.
+   * The API charges only the quoted amount: 400 expected_amount_required without it, 409 quote_changed
+   * when the price or quote moved.
+   */
   async setExtraAccounts(data: {
     extra_accounts: number;
     request_id?: string;
     workspace_id?: string;
+    /** The quote's charge_today_cents. */
+    expected_amount_cents: number;
+    /** The quote's proration_date. */
+    proration_date: number;
     /** What the quote was based on; the API answers 409 quote_stale when the live values differ. */
     expected_current_extra_accounts?: number;
     expected_interval?: 'month' | 'year';
@@ -2127,12 +2305,15 @@ export class PosterlyClient {
     return this.request('GET', `/posts/counts${qs ? `?${qs}` : ''}`);
   }
 
-  async createPost(data: CreatePostPayload): Promise<CreatePostResponse> {
-    return this.request('POST', '/posts', data);
+  async createPost(
+    data: CreatePostPayload,
+    options?: { idempotencyKey?: string | null },
+  ): Promise<CreatePostResponse> {
+    return this.request('POST', '/posts', data, { idempotencyKey: options?.idempotencyKey });
   }
 
-  async validatePost(data: CreatePostPayload): Promise<ValidatePostResponse> {
-    return this.request('POST', '/posts', { ...data, dry_run: true });
+  async validatePost(data: CreatePostPayload, options: { brandCompliance?: boolean } = {}): Promise<ValidatePostResponse> {
+    return this.request('POST', '/posts', { ...data, dry_run: true, ...(options.brandCompliance ? { brand_compliance: true } : {}) });
   }
 
   async submitAgentFeedback(data: AgentFeedbackPayload): Promise<AgentFeedbackResponse> {
@@ -2143,8 +2324,11 @@ export class PosterlyClient {
     return this.request('POST', '/feedback', data);
   }
 
-  async createPostsBatch(data: { posts: CreatePostPayload[] }): Promise<BatchCreatePostsResponse> {
-    return this.request('POST', '/posts/batch', data);
+  async createPostsBatch(
+    data: { posts: Array<CreatePostPayload & { idempotency_key?: string }> },
+    options?: { idempotencyKey?: string | null },
+  ): Promise<BatchCreatePostsResponse> {
+    return this.request('POST', '/posts/batch', data, { idempotencyKey: options?.idempotencyKey });
   }
 
   async generateCaptions(data: GenerateCaptionsPayload): Promise<GenerateCaptionsResponse> {
@@ -2178,8 +2362,12 @@ export class PosterlyClient {
       reel_cover_url?: string | null;
       reel_cover_method?: string | null;
       reel_thumb_offset?: number | null;
+      /** The edit_version read from get_post. If the post changed since, the update is refused with the details. */
+      expected_version?: number;
+      /** Set by the tool after a verified preview of a Mailchimp send. Never supplied by the agent. */
+      confirm_send?: true;
     },
-  ): Promise<{ post: Post }> {
+  ): Promise<{ post: Post; warnings?: Array<{ code: string; message: string }> }> {
     return this.request('PATCH', `/posts/${id}`, data);
   }
 
@@ -2211,7 +2399,7 @@ export class PosterlyClient {
 
   async updatePostStatus(
     id: number,
-    data: { status: 'scheduled' | 'paused' | 'draft'; scheduled_at?: string },
+    data: { status: 'scheduled' | 'paused' | 'draft'; scheduled_at?: string; confirm_send?: true },
   ): Promise<Record<string, any>> {
     return this.request('PUT', `/posts/${id}/status`, data);
   }
@@ -2324,7 +2512,7 @@ export class PosterlyClient {
     timezone?: string;
     count?: number;
     workspace_id?: string;
-  }): Promise<Slot[]> {
+  }): Promise<AvailableSlotsResponse> {
     const searchParams = new URLSearchParams();
     if (params?.account_ids?.length) searchParams.set('account_ids', params.account_ids.join(','));
     if (params?.timezone) searchParams.set('timezone', params.timezone);
@@ -2332,8 +2520,8 @@ export class PosterlyClient {
     if (params?.workspace_id) searchParams.set('workspace_id', params.workspace_id);
 
     const qs = searchParams.toString();
-    const data = await this.request<{ slots: Slot[] }>('GET', `/slots/next${qs ? `?${qs}` : ''}`);
-    return data.slots;
+    const data = await this.request<AvailableSlotsResponse>('GET', `/slots/next${qs ? `?${qs}` : ''}`);
+    return { ...data, slots: Array.isArray(data?.slots) ? data.slots : [] };
   }
 
   /** Best times by engagement for the given accounts (GET /slots/suggested). */
@@ -2533,13 +2721,39 @@ export class PosterlyClient {
     workspace_id?: string;
     account_id?: number;
     location_id?: string;
+    include_google_updated?: boolean;
   }): Promise<Record<string, any>> {
     const searchParams = new URLSearchParams();
     if (params?.workspace_id) searchParams.set('workspace_id', params.workspace_id);
     if (params?.account_id) searchParams.set('account_id', String(params.account_id));
     if (params?.location_id) searchParams.set('location_id', params.location_id);
+    if (params?.include_google_updated) searchParams.set('include_google_updated', 'true');
     const qs = searchParams.toString();
     return this.request('GET', `/google-business/location${qs ? `?${qs}` : ''}`);
+  }
+
+  async listGoogleBusinessCategories(params: {
+    workspace_id?: string;
+    account_id?: number;
+    location_id?: string;
+    region_code: string;
+    language_code: string;
+    category_view?: 'BASIC' | 'FULL';
+    prefix?: string;
+    page_size?: number;
+    page_token?: string;
+  }): Promise<Record<string, any>> {
+    const searchParams = new URLSearchParams();
+    if (params.workspace_id) searchParams.set('workspace_id', params.workspace_id);
+    if (params.account_id) searchParams.set('account_id', String(params.account_id));
+    if (params.location_id) searchParams.set('location_id', params.location_id);
+    searchParams.set('region_code', params.region_code);
+    searchParams.set('language_code', params.language_code);
+    if (params.category_view) searchParams.set('view', params.category_view);
+    if (params.prefix) searchParams.set('prefix', params.prefix);
+    if (params.page_size !== undefined) searchParams.set('page_size', String(params.page_size));
+    if (params.page_token) searchParams.set('page_token', params.page_token);
+    return this.request('GET', `/google-business/categories?${searchParams.toString()}`);
   }
 
   async updateGoogleBusinessHours(data: Record<string, any>): Promise<Record<string, any>> {
@@ -2548,6 +2762,10 @@ export class PosterlyClient {
 
   async updateGoogleBusinessAttributes(data: Record<string, any>): Promise<Record<string, any>> {
     return this.request('PATCH', '/google-business/location', { ...data, regular_hours: undefined, attributes: data.attributes });
+  }
+
+  async updateGoogleBusinessLocation(data: Record<string, any>): Promise<Record<string, any>> {
+    return this.request('PATCH', '/google-business/location', data);
   }
 
   async listActivity(params?: {
@@ -2775,16 +2993,26 @@ export class PosterlyClient {
     this.requireApiKey();
 
     let fileBuffer: Buffer;
+    let detectedLocalType: string | null = null;
+    let uploadFilename = input.filename;
 
     if (input.filePath) {
-      fileBuffer = await readFile(resolve(input.filePath));
+      // The path comes from the model: confine it to allowed media folders and
+      // real media bytes (see local-upload-guard.ts) before reading anything.
+      const local = await readConfinedLocalMedia(input.filePath);
+      fileBuffer = local.buffer;
+      detectedLocalType = local.contentType;
+      // The stored extension comes from the filename, so make it match the bytes.
+      uploadFilename = filenameForDetectedType(input.filename, local.contentType);
     } else if (input.base64Data) {
       fileBuffer = Buffer.from(input.base64Data, 'base64');
     } else {
       throw new Error('Provide filePath or base64Data');
     }
 
+    // A local file is uploaded as the type its bytes prove, never a declared one.
     const contentType =
+      detectedLocalType ||
       input.contentType ||
       guessContentType(input.filename);
 
@@ -2793,7 +3021,7 @@ export class PosterlyClient {
     if (fileBuffer.length > SIZE_THRESHOLD) {
       // Large file: PUT to the object-storage signed URL (not a Vercel relay).
       const signed = await this.getSignedUploadUrl(
-        input.filename,
+        uploadFilename,
         contentType,
         fileBuffer.length,
         input.workspaceId,
@@ -2813,7 +3041,8 @@ export class PosterlyClient {
         headers: hasReturnedContentType
           ? returnedHeaders
           : { 'Content-Type': contentType, ...returnedHeaders },
-        body: new Uint8Array(fileBuffer),
+        // A Buffer is a Uint8Array view: pass it as is instead of copying up to 4GB.
+        body: fileBuffer as unknown as BodyInit,
       });
 
       if (!uploadRes.ok) {
@@ -2828,7 +3057,7 @@ export class PosterlyClient {
     const data = fileBuffer.toString('base64');
 
     return this.request('POST', '/media/upload', {
-      filename: input.filename,
+      filename: uploadFilename,
       data,
       content_type: contentType,
       ...(input.workspaceId ? { workspace_id: input.workspaceId } : {}),
@@ -3085,12 +3314,42 @@ function formatProbeError(data: any, fallback: string, statusText: string): stri
   return fallback || statusText || 'API request failed';
 }
 
+const RATE_LIMIT_BUCKET_LABELS: Record<string, string> = {
+  key_create: 'key create',
+  key_validate: 'key validate',
+  key_read: 'key read',
+  key_write: 'key write',
+  key_media: 'key media',
+  user: 'user',
+  workspace: 'workspace',
+  workspace_posts: 'workspace post create',
+  items: 'post item',
+  ip: 'network',
+  trial: 'trial',
+};
+
+function rateLimitWaitClause(retryAfter: unknown, bucket: unknown): string {
+  const phrase = typeof bucket === 'string' && bucket
+    ? (RATE_LIMIT_BUCKET_LABELS[bucket] || bucket.replace(/_/g, ' '))
+    : '';
+  const named = phrase ? `The ${phrase} limit was hit.` : '';
+  const wait = retryAfter ? `Wait ${retryAfter} seconds. Retrying sooner will fail.` : 'Retrying sooner will fail.';
+  return [named, wait].filter(Boolean).join(' ');
+}
+
 function formatApiError(res: Response, data: any): string {
   const message = data?.error || data?.message || `API error: ${res.status}`;
   if (res.status === 403 && (data?.code === 'trial_feature_locked' || data?.code === 'trial_post_cap_reached')) {
     // A free-trial limit: the message already carries the upgrade link. Say
     // plainly that retrying cannot help, so an agent does not loop on it.
-    return `${message} Retrying will not help until the paid plan is started.`;
+    return message.includes('Retrying will not help')
+      ? message
+      : `${message} Retrying will not help until the paid plan is started.`;
+  }
+  if (res.status === 429 && data?.trial_limit === true) {
+    // The API message leads with starting the paid plan. Do not put the wait
+    // or a raw unix reset in front of it.
+    return message;
   }
   if (res.status !== 429) {
     return message;
@@ -3103,7 +3362,7 @@ function formatApiError(res: Response, data: any): string {
 
   return [
     'Rate limit reached.',
-    retryAfter ? `Try again in ${retryAfter} seconds.` : '',
+    rateLimitWaitClause(retryAfter, data?.bucket),
     limit ? `Limit: ${limit}.` : '',
     reset ? `Reset: ${reset}.` : '',
     requestId ? `Request ID: ${requestId}.` : '',

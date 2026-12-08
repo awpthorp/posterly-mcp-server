@@ -2,7 +2,9 @@ import { z } from 'zod';
 import {
   signupCheckoutChargeLine,
   signupCheckoutIsTrial,
+  signupRecurringChargeLine,
   type PosterlyClient,
+  type PublicSignupRecurringCharge,
   type PublicSignupResponse,
   type PublicSignupTier,
 } from '../lib/api-client.js';
@@ -12,7 +14,7 @@ const DEFAULT_RETURN_PATH = '/dashboard/api?api_signup=success';
 export const startSignupTool = {
   name: 'start_signup',
   description:
-    'Start the public posterly signup for a user before posterly API access exists. A new account starts a 7-day free trial: Stripe Checkout collects a card, nothing is charged today, and the card is charged on day 8 unless the paid plan starts sooner. API and MCP stay limited during the trial. The API add-on is still required. Returns a signup poll URL, a browser Checkout handoff URL, and a payment object for that Checkout session (trial length, whether anything is charged today, merchant, and agent-wallet instructions). An account that already had a trial is charged at checkout instead. The user still sets a password and approves social OAuth in the browser. Never ask for card numbers, a posterly password, or social passwords in chat.',
+    'Start the public posterly signup for a user before posterly API access exists. A new account starts a 7-day free trial: Stripe Checkout collects a card, nothing is charged today, and the card is charged on day 8 unless the paid plan starts sooner. API and MCP stay limited during the trial. The API add-on is still required. Returns a signup poll URL, a browser Checkout handoff URL, and a payment object for that Checkout session (trial length, whether anything is charged today, the price charged every month after the trial, merchant, and agent-wallet instructions). Tell the user that price before they open Checkout. An account that already had a trial is charged at checkout instead. The user still sets a password and approves social OAuth in the browser. Never ask for card numbers, a posterly password, or social passwords in chat.',
   inputSchema: z.object({
     email: z
       .string()
@@ -98,6 +100,12 @@ function formatSignupStart(response: PublicSignupResponse, includeRaw: boolean):
   const message = session?.status_message || response.status_message;
   const agentPay = response.agent_pay || session?.agent_pay;
   const payment = response.payment || session?.payment;
+  const billingAfterTrial = response.billing?.after_trial;
+  const afterTrial: PublicSignupRecurringCharge | null | undefined =
+    payment?.after_trial ||
+    (billingAfterTrial && typeof billingAfterTrial === 'object'
+      ? (billingAfterTrial as PublicSignupRecurringCharge)
+      : null);
 
   const lines = [
     'posterly signup started.',
@@ -113,6 +121,7 @@ function formatSignupStart(response: PublicSignupResponse, includeRaw: boolean):
     agentPay?.confirm_url ? `Confirm URL: ${agentPay.confirm_url}` : '',
     agentPay?.pay_instructions ? `Pay instructions: ${agentPay.pay_instructions}` : '',
     !agentPay?.enabled ? signupCheckoutChargeLine(payment) : '',
+    signupRecurringChargeLine(afterTrial),
     !agentPay?.enabled && payment?.agent_wallet?.how
       ? `Agent wallet option: ${payment.agent_wallet.how}`
       : '',
@@ -141,7 +150,7 @@ function formatSignupStart(response: PublicSignupResponse, includeRaw: boolean):
         ]
       : signupCheckoutIsTrial(payment)
       ? [
-          '1. Send the Checkout handoff URL to the user so they can save a card in their browser. Nothing is charged today. Use the raw Stripe checkout URL only if you preserve the full URL including any fragment. posterly does not email this link, so do not tell the user to check their inbox at this stage.',
+          '1. Send the Checkout handoff URL to the user so they can save a card in their browser. Nothing is charged today. Tell the user the price line above before they open it. Use the raw Stripe checkout URL only if you preserve the full URL including any fragment. posterly does not email this link, so do not tell the user to check their inbox at this stage.',
           '2. If you complete Checkout yourself, use only a reusable card the person has approved for recurring posterly charges. A one-time virtual card fails when the trial ends. Follow the agent wallet option above. Never paste card numbers into chat or send them to posterly.',
           '3. Call get_signup_session with the signup session ID until the status changes.',
           '4. Tell the user when posterly sends the password setup email.',

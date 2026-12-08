@@ -3,8 +3,8 @@
   "version": 1,
   "designRules": "on",
   "budgets": {
-    "maxTotal": 70,
-    "maxCore": 30
+    "maxTotal": 72,
+    "maxCore": 31
   },
   "sunset": "2027-01-12",
   "toolsets": {
@@ -116,6 +116,19 @@
           "params": {}
         }
       }
+    },
+    "complete_onboarding": {
+      "set": "core",
+      "label": "Complete onboarding",
+      "exception": {
+        "category": "signup",
+        "reason": "Finishes signup onboarding in the chat: saves the About you answers (display name, IANA timezone) and marks onboarding complete, so AI app signups never need the web onboarding. Read the status with whoami."
+      },
+      "readOnly": false,
+      "destructive": false,
+      "idempotent": true,
+      "openWorld": false,
+      "confirm": "none"
     },
     "create_api_key": {
       "set": "admin",
@@ -918,6 +931,10 @@
             "reel_thumb_offset": {
               "type": "number",
               "min": 0
+            },
+            "expected_version": {
+              "type": "integer",
+              "min": 1
             }
           }
         },
@@ -1095,7 +1112,7 @@
           "confirm": "preview",
           "nonce": true,
           "params": {
-            "plan_code": { "type": "string", "enum": ["x_posts_100", "x_posts_250", "x_posts_500"] },
+            "plan_code": { "type": "string", "enum": ["x_posts_500", "x_posts_2000", "x_posts_6000"] },
             "workspace_id": { "type": "string" },
             "expected_addon_status": { "type": "string" },
             "expected_plan_code": { "type": "string" },
@@ -1124,8 +1141,31 @@
             "base64_data": {
               "type": "string"
             },
-            "file_path": {
+            "filename": {
+              "type": "string",
+              "required": true
+            },
+            "content_type": {
               "type": "string"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          }
+        },
+        "local_file": {
+          "label": "Upload a local file",
+          "destructive": false,
+          "idempotent": false,
+          "openWorld": true,
+          "confirm": "confirm",
+          "when": [
+            "file_path"
+          ],
+          "params": {
+            "file_path": {
+              "type": "string",
+              "required": true
             },
             "filename": {
               "type": "string",
@@ -1151,6 +1191,24 @@
           "params": {
             "asset_id": {
               "type": "string",
+              "required": true
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          }
+        },
+        "chat_files": {
+          "label": "Import files from the chat",
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "none",
+          "when": [
+            "chat_files"
+          ],
+          "params": {
+            "chat_files": {
               "required": true
             },
             "workspace_id": {
@@ -1719,7 +1777,7 @@
       "actions": {
         "update": {
           "label": "Replace service areas",
-          "destructive": false,
+          "destructive": true,
           "idempotent": true,
           "openWorld": true,
           "confirm": "preview",
@@ -1742,12 +1800,36 @@
     },
     "list_google_business_locations": {
       "set": "google_business",
-      "label": "Google location hours",
-      "readOnly": true,
-      "destructive": false,
-      "idempotent": true,
-      "openWorld": true,
-      "confirm": "none"
+      "label": "Google location profile and categories",
+      "selector": "view",
+      "defaultMode": "profile",
+      "views": {
+        "profile": {
+          "label": "Read a Google location profile, hours, and attributes",
+          "openWorld": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "include_google_updated": { "type": "boolean" }
+          }
+        },
+        "categories": {
+          "label": "Search Google Business categories",
+          "openWorld": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "region_code": { "type": "string", "required": true },
+            "language_code": { "type": "string", "required": true },
+            "category_view": { "type": "string", "enum": ["BASIC", "FULL"], "default": "BASIC" },
+            "prefix": { "type": "string" },
+            "page_size": { "type": "integer", "min": 1, "max": 100, "default": 50 },
+            "page_token": { "type": "string" }
+          }
+        }
+      }
     },
     "manage_google_business_location": {
       "set": "google_business",
@@ -1780,6 +1862,90 @@
             "account_id": { "type": "integer", "min": 1 },
             "location_id": { "type": "string" },
             "attributes": { "type": "array", "required": true }
+          }
+        },
+        "update_description": {
+          "label": "Update Google Business description",
+          "destructive": true,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "preview",
+          "nonce": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "description": { "type": "string", "required": true }
+          }
+        },
+        "update_categories": {
+          "label": "Update Google Business categories",
+          "destructive": true,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "preview",
+          "nonce": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "categories": { "type": "object", "required": true }
+          }
+        },
+        "update_services": {
+          "label": "Update Google Business services",
+          "destructive": true,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "preview",
+          "nonce": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "service_items": { "type": "array", "required": true }
+          }
+        },
+        "update_title": {
+          "label": "Update Google Business title",
+          "destructive": true,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "preview",
+          "nonce": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "title": { "type": "string", "required": true }
+          }
+        },
+        "update_phones": {
+          "label": "Update Google Business phone numbers",
+          "destructive": true,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "preview",
+          "nonce": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "phone_numbers": { "type": "object", "required": true }
+          }
+        },
+        "update_website": {
+          "label": "Update Google Business website",
+          "destructive": true,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "preview",
+          "nonce": true,
+          "params": {
+            "workspace_id": { "type": "string" },
+            "account_id": { "type": "integer", "min": 1 },
+            "location_id": { "type": "string" },
+            "website_uri": { "type": "string", "required": true }
           }
         }
       }
@@ -2172,6 +2338,42 @@
       "openWorld": true,
       "confirm": "none"
     },
+    "manage_plan": {
+      "set": "billing",
+      "label": "Plans and confirm link",
+      "exception": {
+        "category": "money",
+        "reason": "Starting the paid plan charges the saved card and ends the trial. A plan change during a trial keeps the trial. Plans are read with the list action."
+      },
+      "selector": "action",
+      "actions": {
+        "list": {
+          "label": "List plans",
+          "destructive": false,
+          "idempotent": true,
+          "openWorld": true,
+          "confirm": "none",
+          "params": {}
+        },
+        "confirm_link": {
+          "label": "Create a confirm link",
+          "destructive": false,
+          "idempotent": false,
+          "openWorld": true,
+          "confirm": "none",
+          "params": {
+            "tier": {
+              "type": "string",
+              "enum": ["starter", "pro", "power_user", "agency"]
+            },
+            "interval": {
+              "type": "string",
+              "enum": ["week", "month", "year"]
+            }
+          }
+        }
+      }
+    },
     "cancel_subscription": {
       "set": "billing",
       "label": "Cancel subscription",
@@ -2278,6 +2480,14 @@
                 "month",
                 "year"
               ]
+            },
+            "expected_amount_cents": {
+              "type": "integer",
+              "min": 0
+            },
+            "proration_date": {
+              "type": "integer",
+              "min": 0
             }
           }
         }
@@ -2318,6 +2528,14 @@
                 "month",
                 "year"
               ]
+            },
+            "expected_amount_cents": {
+              "type": "integer",
+              "min": 0
+            },
+            "proration_date": {
+              "type": "integer",
+              "min": 0
             }
           }
         }

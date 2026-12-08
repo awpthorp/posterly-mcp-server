@@ -4,6 +4,7 @@ import type {
   WorkspaceMemberChangeResponse,
   WorkspaceMemberRole,
 } from '../lib/api-client.js';
+import { resolveInviteIdempotencyKey } from '../lib/idempotency.js';
 import { code, mdKeyValue, mdSection, mdTitle } from '../lib/format.js';
 import { formatApiAccess, formatBrandIds } from './list-workspace-members.js';
 
@@ -22,6 +23,7 @@ export type ManageWorkspaceMemberInput = {
   api_access?: boolean;
   confirm?: boolean;
   preview_id?: string;
+  idempotency_key?: string;
 };
 
 const TITLES: Record<string, string> = {
@@ -113,7 +115,7 @@ export function validateManageWorkspaceMemberInput(input: ManageWorkspaceMemberI
 export const manageWorkspaceMemberTool = {
   name: 'manage_workspace_member',
   description:
-    'Invite, update, or remove a workspace colleague. This SENDS EMAILS and CHANGES WHO CAN ACCESS the workspace. Needs an API key with the Manage team permission, and the caller must be a workspace owner or admin. ALWAYS preview first: call without confirm, show the preview to the user, and only call again with confirm: true plus the returned preview_id after the user explicitly approves. action=invite: email and role required (publisher, editor or viewer), optional brand_ids and resend; always sends a pending invite email, never adds anyone instantly. action=update: member_id or invite_id (from list_workspace_members) plus role and/or brand_ids; or member_id plus api_access (true or false, on its own) to turn API and AI app access on or off for that teammate, which lets them use the workspace API plan from their own keys and AI apps (off by default; you cannot change your own; only the owner can change it for an admin; turning it off stops their keys, AI app connections and webhooks for this workspace). action=remove: member_id (removes the teammate and revokes their API keys for this workspace) or invite_id (cancels a pending invite). Admin seats can only be granted in the posterly dashboard. The workspace owner is emailed about every change.',
+    'Invite, update, or remove a workspace colleague. This SENDS EMAILS and CHANGES WHO CAN ACCESS the workspace. Needs an API key with the Manage team permission, and the caller must be a workspace owner or admin. ALWAYS preview first: call without confirm, show the preview to the user, and only call again with confirm: true plus the returned preview_id after the user explicitly approves. action=invite: email and role required (publisher, editor or viewer), optional brand_ids and resend; always sends a pending invite email, never adds anyone instantly. action=update: member_id or invite_id (from list_workspace_members) plus role and/or brand_ids; or member_id plus api_access (true or false, on its own) to turn API and AI app access on or off for that teammate, which lets them use the workspace API plan from their own keys and AI apps (off by default; you cannot change your own; only the owner can change it for an admin; turning it off stops their keys, AI app connections and webhooks for this workspace). action=remove: member_id (removes the teammate and revokes their API keys for this workspace) or invite_id (cancels a pending invite). Admin seats can only be granted in the posterly dashboard. The workspace owner is emailed about every change. For action=invite with confirm, reuse idempotency_key if the response is lost.',
   inputSchema: z.object({
     action: z.enum(ACTIONS).describe('invite, update, or remove.'),
     workspace_id: z.string().describe('Workspace ID (from whoami).'),
@@ -126,6 +128,7 @@ export const manageWorkspaceMemberTool = {
     api_access: z.boolean().optional().describe('action=update with member_id only, on its own: true turns API and AI app access on; false turns it off.'),
     confirm: z.boolean().optional().describe('Leave out to get a preview. Set true only after the user explicitly approved it, with the preview_id.'),
     preview_id: z.string().optional().describe('The preview_id returned by the preview call. Required with confirm: true.'),
+    idempotency_key: z.string().max(255).optional().describe('action=invite with confirm: reuse this key if the response is lost. If omitted, an identical confirm within about 10 minutes replays the first result.'),
   }),
 
   async execute(client: PosterlyClient, input: ManageWorkspaceMemberInput) {
@@ -147,6 +150,17 @@ export const manageWorkspaceMemberTool = {
         ...(input.brand_ids !== undefined ? { brand_ids: input.brand_ids } : {}),
         ...(input.resend !== undefined ? { resend: input.resend } : {}),
         ...confirmFields,
+      }, {
+        idempotencyKey: resolveInviteIdempotencyKey({
+          explicit: input.idempotency_key,
+          confirm: input.confirm === true,
+          workspaceId,
+          email: input.email as string,
+          role: input.role as string,
+          brandIds: input.brand_ids,
+          resend: input.resend,
+          previewId: input.preview_id,
+        }),
       });
     } else if (input.action === 'update') {
       result = await client.updateWorkspaceMember(workspaceId, target, {

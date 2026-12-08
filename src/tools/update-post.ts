@@ -2,6 +2,9 @@ import { z } from 'zod';
 import type { PosterlyClient } from '../lib/api-client.js';
 import { code, dashboardUrlForPost, formatDateTime, groupReleaseIds, mdKeyValue, mdQuote, mdSection, mdTitle, platformPostIdText, platformText, postFailureText, statusLabel } from '../lib/format.js';
 import { validateArgs, type ToolContext } from '../lib/tool-runtime.js';
+import { mailchimpDeliveryText } from '../lib/format.js';
+import { withConfirmedSend, withoutAgentConfirmSend } from '../lib/mailchimp-send.js';
+import { runMailchimpSendGuarded } from '../lib/mailchimp-send-runtime.js';
 
 const mediaAccessibilitySchema = z.array(z.object({
   index: z.number().int().nonnegative(),
@@ -31,7 +34,9 @@ const instagramSettingsSchema = z.object({
   reel_cover_method: z.string().optional(),
   reel_thumb_offset: z.number().nonnegative().optional(),
   is_ai_generated: z.boolean().optional().describe('Label the parent Instagram media container as AI-generated. For carousels, set on the parent only.'),
-  audio_id: z.string().optional().describe('Licensed Instagram audio ID for Reels. Meta-linked Facebook Login accounts only.'),
+  audio_id: z.string().optional().describe('Instagram audio ID for Reels (music or an original sound). Find one with trigger_platform_helper (helper: "instagram.audio"). Meta-linked Facebook Login accounts only.'),
+  audio_volume: z.number().int().min(1).max(100).optional().describe("Volume of the attached Instagram audio, 1 to 100. Default 100. Only with audio_id."),
+  video_volume: z.number().int().min(1).max(100).optional().describe("Volume of the video's own sound when audio is attached, 1 to 100. Default 100. Only with audio_id."),
   caption_addon: z.union([
     z.object({
       type: z.enum(['none', 'poll', 'comment_prompt']).optional(),
@@ -92,7 +97,8 @@ const platformSettingsSchema = z.object({
   thumbnail_method: z.string().optional(),
   content_call_to_action_label: z.enum(['APPLY', 'DOWNLOAD', 'VIEW_QUOTE', 'LEARN_MORE', 'SIGN_UP', 'SUBSCRIBE', 'REGISTER', 'JOIN', 'ATTEND', 'REQUEST_DEMO', 'SEE_MORE', 'BUY_NOW', 'SHOP_NOW']).optional(),
   content_landing_page: z.string().optional(),
-  privacy_level: z.string().optional(),
+  privacy_level: z.string().optional().describe('Who can see this TikTok when post_mode is auto. Optional: the saved default or public is used when omitted.'),
+  post_mode: z.enum(['auto', 'inbox']).optional().describe('TikTok delivery. auto publishes directly. inbox sends the post to the TikTok app.'),
   allow_comment: z.boolean().optional(),
   allow_duet: z.boolean().optional(),
   allow_stitch: z.boolean().optional(),
@@ -134,6 +140,8 @@ const platformSettingsSchema = z.object({
   paid_partnership: z.boolean().optional(),
   is_ai_generated: z.boolean().optional(),
   audio_id: z.string().optional(),
+  audio_volume: z.number().int().min(1).max(100).optional(),
+  video_volume: z.number().int().min(1).max(100).optional(),
   caption_addon: z.union([
     z.object({
       type: z.enum(['none', 'poll', 'comment_prompt']).optional(),
@@ -146,6 +154,15 @@ const platformSettingsSchema = z.object({
   is_comment_prompt_used: z.boolean().optional(),
   is_poll_duration_extended: z.boolean().optional(),
   ai_generated: z.boolean().optional(),
+  // Mailchimp (email tool, rolling out). mode send is confirmed with a preview first.
+  audience_id: z.string().optional(),
+  subject: z.string().optional(),
+  preview_text: z.string().optional(),
+  mode: z.enum(['draft', 'send']).optional(),
+  heading: z.string().optional(),
+  button_label: z.string().optional(),
+  button_url: z.string().optional(),
+  image_position: z.enum(['above', 'below']).optional(),
 }).passthrough();
 
 type EditInput = {
@@ -157,6 +174,7 @@ type EditInput = {
   post_type?: string;
   account_id?: string;
   thread_posts?: string[];
+  expected_version?: number;
   instagram_settings?: z.infer<typeof instagramSettingsSchema>;
   platform_settings?: z.infer<typeof platformSettingsSchema>;
   confirm: true;
@@ -169,13 +187,16 @@ type UpdatePostInput = EditInput & {
   approval_action?: 'request' | 'approve' | 'request_changes' | 'reject';
   approval_axis?: 'asset' | 'caption';
   approval_note?: string;
+  preview_id?: string;
 };
 
 export const updatePostTool = {
   name: 'update_post',
   description:
-    'Change a scheduled or draft post. DESTRUCTIVE WRITE. Edit (default): caption, media, schedule, post_type, settings, account_id, or thread_posts; overwrites the existing post; cannot edit published or currently publishing posts. account_id moves the post to another account you can use in the same workspace and on the same brand, and the platform follows that account. thread_posts replaces an X or Threads reply chain with at least two non-empty parts, and the first part becomes the caption. If a client has already approved the post, a caption edit reopens caption approval, a media or thumbnail edit reopens asset approval, and a reschedule, account change, thread edit, or settings change reopens both. status (scheduled, paused, or draft, with scheduled_at when scheduling a draft): pause, resume, or move back to draft; send it on its own. release_id (with optional group_id): set or repair external release/group IDs; send it on its own. approval_action (request, approve, request_changes, or reject): change client approval. Only a workspace owner or admin may do this. The actor is the API key user, never a brand guest. request emails the brand reviewers. approve, request_changes, and reject are team-side decisions. request_changes needs approval_note. Optional approval_axis is asset or caption; omit it for both. Send approval_action on its own.\n\n' +
-    'REQUIRED BEFORE CALLING: Show the user a side-by-side of the CURRENT post (caption, scheduled time, media, status) and the PROPOSED change, and get explicit confirmation ("yes update it", "apply those changes") before calling. Do not auto-edit posts based on a general instruction - each change needs its own confirmation.',
+    'Change a scheduled or draft post. DESTRUCTIVE WRITE. Edit (default): caption, media, schedule, post_type, settings, account_id, or thread_posts; overwrites the existing post; cannot edit published or currently publishing posts. account_id moves the post to another account you can use in the same workspace and on the same brand, and the platform follows that account. thread_posts replaces an X or Threads reply chain with at least two non-empty parts, and the first part becomes the caption. If a client has already approved the post, a caption edit reopens caption approval, a media or thumbnail edit reopens asset approval, and an account change, thread edit, or settings change reopens both. Changing only the schedule keeps the approval: the post stays approved and publishes at the new time, and the last reviewer is emailed that the date moved. status (scheduled, paused, or draft, with scheduled_at when scheduling a draft): pause, resume, or move back to draft; send it on its own. A reconnect pause, including on X, resumes with status scheduled once the account is healthy, the time is in the future, and publishing is not paused. A billing pause, including on X, resumes once billing is clear, the time is in the future, and publishing is not paused. release_id (with optional group_id): set or repair external release/group IDs; send it on its own. approval_action (request, approve, request_changes, or reject): change client approval. Only a workspace owner or admin may do this. The actor is the API key user, never a brand guest. request emails the brand reviewers. approve, request_changes, and reject are team-side decisions. request_changes needs approval_note. Optional approval_axis is asset or caption; omit it for both. Send approval_action on its own.\n\n' +
+    'REQUIRED BEFORE CALLING: Show the user a side-by-side of the CURRENT post (caption, scheduled time, media, status) and the PROPOSED change, and get explicit confirmation ("yes update it", "apply those changes") before calling. Do not auto-edit posts based on a general instruction - each change needs its own confirmation.\n\n' +
+    'MAILCHIMP: on a Mailchimp post (an email), platform_settings takes audience_id, subject, preview_text, heading, button_label, button_url, image_position and mode (draft or send). Anything that would make the email send to an audience (mode send, or scheduling a send email) first returns a preview naming the audience and its contact count with a preview_id. Show it to the user, and only after they say yes call again with the same fields, confirm: true and that preview_id.\n\n' +
+    'READ, THEN UPDATE: pass the Version from get_post as expected_version and send only the fields you are changing. If the post was edited since, nothing changes and the error says what changed and who changed it. Without expected_version a warning is returned when the update replaces a change made by someone else in the last 24 hours.',
   inputSchema: z.object({
     post_id: z.number().describe('The post ID to update'),
     caption: z.string().optional().describe('New caption/text content'),
@@ -198,6 +219,12 @@ export const updatePostTool = {
       .min(2)
       .optional()
       .describe('Replace an X or Threads reply chain. At least 2 non-empty parts. The first part becomes the caption.'),
+    expected_version: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe('Version from get_post. Refused if the post changed since. Send only the fields you are changing.'),
     // Reel cover controls are also accepted top-level, matching the hosted
     // endpoint. An agent reading the hosted schema will reach for these names,
     // and scripts/check-mcp-schema-parity.ts enforces that both surfaces agree.
@@ -234,6 +261,10 @@ export const updatePostTool = {
       .optional()
       .describe('Note stored with the approval change. Required for request_changes.'),
     confirm: z.literal(true).describe('Must be true after explicit user confirmation of the proposed change.'),
+    preview_id: z
+      .string()
+      .optional()
+      .describe('Only when the change would make a Mailchimp email send to an audience: the preview_id from the preview this tool returned. Repeat the same fields with confirm: true and this preview_id after the user approved the send.'),
   }),
 
   /** The old tools' exact input schemas, for alias calls (see alias-transport.ts). */
@@ -254,7 +285,7 @@ export const updatePostTool = {
 
   async execute(client: PosterlyClient, input: UpdatePostInput, ctx: ToolContext) {
     const { mode, args } = validateArgs(ctx, 'update_post', input);
-    if (mode === 'status') return updateStatus(client, args as { post_id: number; status: 'scheduled' | 'paused' | 'draft'; scheduled_at?: string; confirm: boolean });
+    if (mode === 'status') return updateStatus(client, args as { post_id: number; status: 'scheduled' | 'paused' | 'draft'; scheduled_at?: string; confirm: boolean; preview_id?: string }, ctx);
     if (mode === 'release_id') return updateReleaseId(client, args as { post_id: number; release_id: string; group_id?: string; confirm: true });
     if (mode === 'approval') {
       return updateApproval(client, args as {
@@ -265,28 +296,45 @@ export const updatePostTool = {
         confirm: true;
       });
     }
-    return editPost(client, args as EditInput);
+    return editPost(client, args as EditInput, ctx);
   },
 };
 
-async function editPost(client: PosterlyClient, input: EditInput): Promise<string> {
+async function editPost(client: PosterlyClient, input: EditInput, ctx: ToolContext): Promise<string> {
   if (input.confirm !== true) {
     throw new Error('Refusing to update post without confirm=true after explicit user confirmation.');
   }
-  const { post_id, confirm: _confirm, preview_id: _previewId, instagram_settings, platform_settings, ...updates } = input as EditInput & { preview_id?: string };
-  const payload = {
+  const { post_id, confirm: _confirm, preview_id: previewId, instagram_settings, platform_settings, ...updates } = input as EditInput & { preview_id?: string };
+  // The agent can never confirm a Mailchimp send itself: any confirm_send it supplied is dropped, and
+  // only a call carrying a verified preview_id adds it (see mailchimp-send.ts).
+  const payload = withoutAgentConfirmSend({
     ...updates,
     ...(platform_settings || instagram_settings
       ? { settings: { ...(instagram_settings ? { __type: 'instagram', ...instagram_settings } : {}), ...(platform_settings || {}) } }
       : {}),
-  };
-  const result = await client.updatePost(post_id, payload);
+  });
+  return runMailchimpSendGuarded({
+    tool: 'update_post',
+    args: { post_id, ...payload },
+    previewId,
+    ctx,
+    run: async (confirmed) => formatUpdatedPost(
+      await client.updatePost(post_id, confirmed ? withConfirmedSend(payload) : payload),
+    ),
+  });
+}
+
+function formatUpdatedPost(result: Awaited<ReturnType<PosterlyClient['updatePost']>>): string {
   const p = result.post as Record<string, any>;
   const platform = platformText(p.platform);
   const accountId = p.social_account_id ?? p.account_id;
   const failure = postFailureText(p);
   const platformPostId = platformPostIdText(p);
   const groups = groupReleaseIds(p);
+  // PATCH /posts/:id can return warnings, such as the TikTok audience notice.
+  const warnings = ((result as { warnings?: Array<{ code: string; message: string }> }).warnings) || [];
+  const notices = warnings.filter((warning) => warning.code === 'tiktok_audience_defaulted').map((warning) => warning.message);
+  const otherWarnings = warnings.filter((warning) => warning.code !== 'tiktok_audience_defaulted');
 
   return [
     mdTitle(`✅ Post ${code(p.id)} updated`),
@@ -297,6 +345,7 @@ async function editPost(client: PosterlyClient, input: EditInput): Promise<strin
       ...(p.workspace_id ? [['Workspace', String(p.workspace_id)] as [string, string]] : []),
       ['Scheduled', formatDateTime(p.scheduled_at)],
       ['Type', p.post_type || 'unknown'],
+      ...(typeof p.edit_version === 'number' ? [['Version', `${p.edit_version} (send this as expected_version on your next edit)`] as [string, string]] : []),
       ...(failure ? [['Failure', failure] as [string, string]] : []),
       ...(platformPostId ? [['Platform post ID', platformPostId] as [string, string]] : []),
       ...(groups.length ? [['Group', groups.join(', ')] as [string, string]] : []),
@@ -304,25 +353,36 @@ async function editPost(client: PosterlyClient, input: EditInput): Promise<strin
       ...(p.reel_cover_url ? [['Reel cover', p.reel_cover_url] as [string, string]] : []),
       ...(p.thumbnail_url ? [['Thumbnail', p.thumbnail_url] as [string, string]] : []),
       ...(p.youtube_thumbnail_url ? [['YouTube thumbnail', p.youtube_thumbnail_url] as [string, string]] : []),
+      ...(mailchimpDeliveryText(p.mailchimp, p.status) ? [['Mailchimp', mailchimpDeliveryText(p.mailchimp, p.status) as string] as [string, string]] : []),
     ]),
     mdSection('Caption', p.content ? mdQuote(p.content) : '_(empty)_'),
+    ...notices,
+    ...(otherWarnings.length > 0 ? [mdSection('Warnings', otherWarnings.map((warning) => `- ${warning.message || warning.code}`).join('\n'))] : []),
   ].join('\n\n');
 }
 
 async function updateStatus(
   client: PosterlyClient,
-  input: { post_id: number; status: 'scheduled' | 'paused' | 'draft'; scheduled_at?: string; confirm: boolean },
+  input: { post_id: number; status: 'scheduled' | 'paused' | 'draft'; scheduled_at?: string; confirm: boolean; preview_id?: string },
+  ctx: ToolContext,
 ): Promise<string> {
   if (input.confirm !== true) {
     throw new Error('Refusing to update post status without confirm=true after explicit user confirmation.');
   }
 
-  const result = await client.updatePostStatus(input.post_id, {
-    status: input.status,
-    scheduled_at: input.scheduled_at,
+  const body = { status: input.status, scheduled_at: input.scheduled_at };
+  // Scheduling or resuming a Mailchimp email set to send needs the same preview as creating one.
+  return runMailchimpSendGuarded({
+    tool: 'update_post',
+    args: { post_id: input.post_id, ...body },
+    previewId: input.preview_id,
+    ctx,
+    run: async (confirmed) => {
+      const result = await client.updatePostStatus(input.post_id, confirmed ? withConfirmedSend(body) : body);
+      const transition = result.transition || {};
+      return `Post #${input.post_id} status changed from ${transition.old_status || 'unknown'} to ${transition.new_status || input.status}.`;
+    },
   });
-  const transition = result.transition || {};
-  return `Post #${input.post_id} status changed from ${transition.old_status || 'unknown'} to ${transition.new_status || input.status}.`;
 }
 
 async function updateApproval(

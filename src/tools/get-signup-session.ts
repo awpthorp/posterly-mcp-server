@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   signupCheckoutChargeLine,
   signupCheckoutIsTrial,
+  signupRecurringChargeLine,
   type PosterlyClient,
   type PublicSignupSession,
 } from '../lib/api-client.js';
@@ -49,6 +50,7 @@ function formatSignupSession(session: PublicSignupSession, includeRaw: boolean):
     agentPay?.client_secret ? `PaymentIntent client_secret: ${agentPay.client_secret}` : '',
     agentPay?.confirm_url ? `Confirm URL: ${agentPay.confirm_url}` : '',
     !agentPay?.enabled ? signupCheckoutChargeLine(payment) : '',
+    signupRecurringChargeLine(payment?.after_trial),
     !agentPay?.enabled && payment?.agent_wallet?.how
       ? `Agent wallet option: ${payment.agent_wallet.how}`
       : '',

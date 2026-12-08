@@ -37,12 +37,13 @@ export function loosenIdSchema(schema: ZodTypeAny): ZodTypeAny {
   let next: ZodTypeAny = schema
 
   if (schema instanceof z.ZodOptional) {
-    next = loosenIdSchema(schema.unwrap()).optional()
+    // Under Zod 4, unwrap() is typed as the core schema. The cast restores ZodType.
+    next = loosenIdSchema(schema.unwrap() as ZodTypeAny).optional()
   } else if (schema instanceof z.ZodNullable) {
-    next = loosenIdSchema(schema.unwrap()).nullable()
+    next = loosenIdSchema(schema.unwrap() as ZodTypeAny).nullable()
   } else if (schema instanceof z.ZodDefault) {
     const fallback = schema._def.defaultValue
-    next = loosenIdSchema(schema.removeDefault()).default(typeof fallback === 'function' ? fallback() : fallback)
+    next = loosenIdSchema(schema.removeDefault() as ZodTypeAny).default(typeof fallback === 'function' ? fallback() : fallback)
   } else if (schema instanceof z.ZodNumber) {
     next = z.preprocess((value) => coerceIdInput(value, 'number'), schema)
   } else if (schema instanceof z.ZodString) {
@@ -54,7 +55,12 @@ export function loosenIdSchema(schema: ZodTypeAny): ZodTypeAny {
     )
   } else if (schema instanceof z.ZodArray) {
     // Keep the original def so .min()/.max() limits survive the loosening.
-    next = new z.ZodArray({ ...schema._def, type: loosenIdSchema(schema.element as ZodTypeAny) })
+    // Zod 3 stores the element on def.type. Zod 4 types that field as "array".
+    // The assertion is erased, so this is still new ZodArray({ ...def, type }).
+    next = new (z.ZodArray as unknown as new (def: { type: ZodTypeAny }) => z.ZodArray<ZodTypeAny>)({
+      ...schema._def,
+      type: loosenIdSchema(schema.element as ZodTypeAny),
+    })
   }
 
   return withDescription(next, description)

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { LearnedVoice, PosterlyClient } from '../lib/api-client.js';
 import { code, compactText, formatDateTime, mdEmpty, mdKeyValue, mdLearnedVoice, mdSection, mdTable, mdTitle } from '../lib/format.js';
 import { validateArgs, type ToolContext } from '../lib/tool-runtime.js';
+import { formatVisualIdentitySection } from '../lib/visual-identity-text.js';
 
 type ListBrandsInput = {
   view?: 'brands' | 'brand' | 'accounts' | 'profile';
@@ -12,7 +13,7 @@ type ListBrandsInput = {
 export const listBrandsTool = {
   name: 'list_brands',
   description:
-    'Brands (clients) and their saved context. view=brands (default): brands the caller can access with brand ID, name, workspace ID, source, and how many social accounts are assigned (optional workspace_id). view=brand (brand_id): one brand with its workspace, source, and linked legacy brand group. view=accounts (brand_id): the connected social accounts assigned to the brand; use it when a user refers to a brand name rather than an account handle. view=profile (brand_id): voice and tone, audience, keywords, dos and don’ts, visual notes, and other saved brand context.',
+    'Brands (clients) and their saved context. view=brands (default): brands the caller can access with brand ID, name, workspace ID, source, and how many social accounts are assigned (optional workspace_id). view=brand (brand_id): one brand with its workspace, source, and linked legacy brand group. view=accounts (brand_id): the connected social accounts assigned to the brand; use it when a user refers to a brand name rather than an account handle. view=profile (brand_id): voice and tone, audience, keywords, dos and don’ts, and other saved brand context, plus Visual identity (hex colours, fonts, logo URLs).',
   inputSchema: z.object({
     view: z
       .enum(['brands', 'brand', 'accounts', 'profile'])
@@ -149,6 +150,7 @@ async function brandProfile(client: PosterlyClient, input: { brand_id: string })
   return [
     mdTitle(`Brand profile: ${profile.brand_name}`),
     profileBody || 'No extended brand profile fields have been saved yet.',
+    formatVisualIdentitySection(profile.visual_identity),
     learnedBody ||
       '_No learned voice yet. posterly learns each account’s voice automatically once it has enough published posts._',
   ].filter(Boolean).join('\n\n');

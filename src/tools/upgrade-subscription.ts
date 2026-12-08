@@ -56,7 +56,8 @@ export function formatUpgradeQuote(q: UpgradeQuote): string {
   const chargeLine = q.trialing
     ? 'Nothing is charged today because the subscription is on a trial. The trial continues and the new price starts when it ends.'
     : `The saved card on file is charged ${q.charge_today || usdFromCents(q.charge_today_cents)} today (${q.interval_changes ? 'the unused time on the current plan is credited, and the new billing period starts today' : 'prorated for the rest of this billing period'}) when this is confirmed. Prices are before any discount on the subscription, and discounts carry over. If the card needs confirmation or declines, nothing changes and a payment link is returned instead.`;
-  return [mdSection(`Upgrade to ${q.new_tier_name}`, mdKeyValue(rows)), chargeLine].join('\n\n');
+  const addonNote = q.api_addon_note?.trim() || '';
+  return [mdSection(`Upgrade to ${q.new_tier_name}`, mdKeyValue(rows)), chargeLine, addonNote].filter(Boolean).join('\n\n');
 }
 
 export function formatUpgradeResult(d: UpgradeSubscriptionResponse): string {
@@ -95,22 +96,28 @@ type UpgradeSubscriptionInput = {
   workspace_id?: string;
   expected_current_tier?: SubscriptionTierName;
   expected_interval?: 'week' | 'month' | 'year';
+  expected_amount_cents?: number;
+  proration_date?: number;
   confirm?: boolean;
   preview_id?: string;
+  add_api_addon?: boolean;
 };
 
 export const upgradeSubscriptionTool = {
   name: 'upgrade_subscription',
   description:
-    'Upgrade to a strictly higher plan. MONEY: charges the saved card (prorated). Owner only. Call without confirm for the quote and preview_id; after the user agrees, call with confirm=true, that preview_id and the expected_ fields. 3D Secure or a decline returns a payment link; nothing changes.',
+    'Upgrade to a strictly higher plan. MONEY: charges the saved card exactly the quoted amount (prorated). Owner only. Call without confirm for the quote and preview_id; after the user agrees, call with confirm=true, that preview_id, the expected_ fields and proration_date. A changed price is refused. If the quote mentions AI agent access, mention that option once. Set add_api_addon true only when the user asks to add it. 3D Secure or a decline returns a payment link; nothing changes.',
   inputSchema: z.object({
     tier: z.enum(TIER_VALUES),
     interval: z.enum(['month', 'year']).optional(),
     workspace_id: z.string().optional(),
     expected_current_tier: z.enum(TIER_VALUES).optional(),
     expected_interval: z.enum(['week', 'month', 'year']).optional(),
+    expected_amount_cents: z.number().int().min(0).optional(),
+    proration_date: z.number().int().min(0).optional(),
     confirm: z.boolean().optional(),
     preview_id: z.string().optional(),
+    add_api_addon: z.boolean().optional().describe('Add AI agent access on this upgrade. Set only when the user asks. Never set it on your own.'),
   }),
 
   async execute(client: PosterlyClient, input: UpgradeSubscriptionInput, ctx: ToolContext) {
@@ -120,12 +127,14 @@ export const upgradeSubscriptionTool = {
     const makeBase = () => ({
       tier: call.tier,
       ...(call.interval ? { interval: call.interval } : {}),
+      ...(call.add_api_addon === true ? { add_api_addon: true as const } : {}),
       ...(call.workspace_id ? { workspace_id: call.workspace_id } : {}),
     });
     // A preview is only issued for a change posterly can actually make: price
     // it first, and answer a failed quote with an error and NO preview_id. The
-    // quote's current plan and interval are pinned into the previewed args, so
-    // the confirm must repeat them and the API refuses a stale quote.
+    // quote's current plan, interval, charge today and proration_date are
+    // pinned into the previewed args, so the confirm must repeat them: the API
+    // refuses a stale quote and charges only the quoted amount.
     let quote: UpgradeQuote | null = null;
     let previewArgs: Record<string, any> = args;
     if (call.confirm !== true) {
@@ -142,11 +151,16 @@ export const upgradeSubscriptionTool = {
       // ask to repeat, so it is dropped from the previewed args: the confirm
       // then binds to exactly the fields listed under "Fields to repeat on
       // confirm".
+      // add_api_addon follows the same rule: it is bound only when the quote
+      // includes the add-on, matching "Fields to repeat on confirm".
       const { interval: _noopInterval, ...rest } = args as Record<string, any>;
+      const { add_api_addon: _unusedAddon, ...bound } = (quote.interval_changes ? args : rest) as Record<string, any>;
       previewArgs = {
-        ...(quote.interval_changes ? args : rest),
+        ...(quote.includes_api_addon === true ? { ...bound, add_api_addon: true } : bound),
         expected_current_tier: quote.current_tier,
         expected_interval: quote.current_interval,
+        expected_amount_cents: quote.charge_today_cents,
+        proration_date: quote.proration_date,
       };
     } else if (call.interval && call.interval === call.expected_interval) {
       // Confirm side of the same rule: a repeated, equal interval is a no-op.
@@ -167,13 +181,21 @@ export const upgradeSubscriptionTool = {
         mdSection('Fields to repeat on confirm', mdKeyValue([
           ['tier', (quote as UpgradeQuote).new_tier],
           ...((quote as UpgradeQuote).interval_changes ? [['interval', (quote as UpgradeQuote).interval] as [string, string]] : []),
+          ...((quote as UpgradeQuote).includes_api_addon ? [['add_api_addon', 'true'] as [string, string]] : []),
           ['expected_current_tier', (quote as UpgradeQuote).current_tier],
           ['expected_interval', (quote as UpgradeQuote).current_interval],
+          ['expected_amount_cents', String((quote as UpgradeQuote).charge_today_cents)],
+          ['proration_date', String((quote as UpgradeQuote).proration_date)],
         ])),
       ].join('\n\n'),
       run: async () => {
-        if (!call.expected_current_tier || !call.expected_interval) {
-          throw new Error('Confirm needs expected_current_tier and expected_interval from the preview. Get a new preview.');
+        if (
+          !call.expected_current_tier
+          || !call.expected_interval
+          || typeof call.expected_amount_cents !== 'number'
+          || typeof call.proration_date !== 'number'
+        ) {
+          throw new Error('Confirm needs expected_current_tier, expected_interval, expected_amount_cents and proration_date from the preview. Get a new preview.');
         }
         // The same preview_id always maps to the same request_id, so a replayed
         // confirm can never upgrade twice.
@@ -184,6 +206,8 @@ export const upgradeSubscriptionTool = {
           ...makeBase(),
           expected_current_tier: call.expected_current_tier,
           expected_interval: call.expected_interval,
+          expected_amount_cents: call.expected_amount_cents,
+          proration_date: call.proration_date,
           ...(requestId ? { request_id: requestId } : {}),
         });
         return formatUpgradeResult(result);

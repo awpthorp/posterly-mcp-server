@@ -540,6 +540,9 @@ export function resolveCalledTool(
  * The initialize `instructions` text: which tool sets exist, that they are
  * all on by default, how to load fewer, and how preview then confirm works.
  */
+/** Issue #1683: AI app signups onboard in the chat, and returning users are never asked again. */
+export const ONBOARDING_INSTRUCTION = 'Start each session with whoami. If onboarding.completed is false, run onboarding in this chat before scheduling anything: ask what to call the user and their IANA timezone (only the timezone when onboarding.instruction says so), save them with complete_onboarding, then offer create_connect_session for their first network (its link opens the network sign-in directly). Never send the user to /onboarding-v2, and never ask the onboarding questions again once onboarding.completed is true.';
+
 export function toolsetInstructions(registry: ToolRegistry, surface: ToolSurface): string {
   const sets = Object.entries(registry.toolsets)
     .filter(([, set]) => !set.surfaces || set.surfaces.includes(surface))
@@ -552,5 +555,6 @@ export function toolsetInstructions(registry: ToolRegistry, surface: ToolSurface
     `Every set is on by default. ${howTo} Sets only change which tools are listed; any tool can still be called by name.`,
     'Merged tools pick what to do with a view, action, or type param; each tool description names every option.',
     'Tools that post publicly or delete things use preview then confirm: call once without confirm to get a preview and a preview_id, show it to the user, then call again with confirm: true and that preview_id.',
+    ONBOARDING_INSTRUCTION,
   ].join(' ');
 }

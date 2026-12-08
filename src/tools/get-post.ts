@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import type { PosterlyClient } from '../lib/api-client.js';
-import { dashboardUrlForPost, formatIsoTimestamp, formatLocalDateTime, formatPostCreator, groupReleaseIds, isStructuredMissingReport, platformPostIdText, platformText, postFailureText } from '../lib/format.js';
+import { dashboardUrlForPost, formatIsoTimestamp, formatLocalDateTime, formatPostCreator, groupReleaseIds, isStructuredMissingReport, mailchimpDeliveryText, platformPostIdText, platformText, postFailureText, publishedLinkRows } from '../lib/format.js';
 import { validateArgs, type ToolContext } from '../lib/tool-runtime.js';
 
 export const getPostTool = {
   name: 'get_post',
   description:
-    'One post by ID. view=post (default): caption, status, platform, account, scheduled time, when it was created and by whom (account and channel, such as dashboard, API, or MCP), media, a link back to the post in posterly, and the failure reason when a publish failed. view=missing: each missing field (content, media, account, platform settings, or metadata) and how to fix it before the post can publish.',
+    'One post by ID. view=post (default): caption, status, platform, account, scheduled time, when it was created and by whom (account and channel, such as dashboard, API, or MCP), its Version and who last edited it (pass the Version as expected_version when you update), media, a link back to the post in posterly, and the failure reason when a publish failed. view=missing: each missing field (content, media, account, platform settings, or metadata) and how to fix it before the post can publish.',
   inputSchema: z.object({
     post_id: z.number().describe('The post ID to look up'),
     view: z.enum(['post', 'missing']).optional().describe('post (default) or missing.'),
@@ -33,8 +33,11 @@ async function post(client: PosterlyClient, input: { post_id: number }): Promise
   const groups = groupReleaseIds(p);
   const lines = [
     `Post #${p.id}`,
-    `• Status: ${p.status}`,
+    `• Status: ${p.missed === true ? `${p.status} (missed)` : p.status}`,
   ];
+  // A Mailchimp post that is published left a draft in Mailchimp or sent an email: say which, right under the status.
+  const mailchimpDelivery = mailchimpDeliveryText(p.mailchimp, p.status);
+  if (mailchimpDelivery) lines.push(`• Mailchimp: ${mailchimpDelivery}`);
   const platform = platformText(p.platform);
   if (platform) lines.push(`• Platform: ${platform}`);
   if (accountId != null && accountId !== '') lines.push(`• Account ID: ${accountId}`);
@@ -48,13 +51,31 @@ async function post(client: PosterlyClient, input: { post_id: number }): Promise
   if ('created_at' in p) lines.push(`• Created: ${formatIsoTimestamp(p.created_at)}`);
   if ('created_by' in p) lines.push(`• Created by: ${formatPostCreator(p.created_by)}`);
   if ('updated_at' in p) lines.push(`• Last updated: ${formatIsoTimestamp(p.updated_at)}`);
+  if (typeof p.edit_version === 'number') {
+    lines.push(`• Version: ${p.edit_version} (pass this as expected_version when you update the post)`);
+    if (p.last_edited_at) lines.push(`• Last edited: ${formatIsoTimestamp(p.last_edited_at)}${formatLastEditedBy(p.last_edited_by)}`);
+  }
   lines.push(`• View in posterly: ${dashboardUrlForPost({ id: p.id, scheduled_at: p.scheduled_at })}`);
 
-  if (p.platform_post_url) lines.push(`• Published URL: ${p.platform_post_url}`);
+  for (const [label, value] of publishedLinkRows(p)) lines.push(`• ${label}: ${value}`);
   if (p.media_url) lines.push(`• Media: ${p.media_url}`);
   if (p.media_urls?.length) lines.push(`• Media (${p.media_urls.length}): ${p.media_urls.join(', ')}`);
 
   return lines.join('\n');
+}
+
+/** " by Nadia (dashboard)", " by API key Claude (MCP)", or an empty string when unknown. */
+function formatLastEditedBy(editor: { source?: string | null; source_label?: string | null; name?: string | null; api_key_id?: string | null; api_key_name?: string | null } | null | undefined): string {
+  if (!editor) return '';
+  const via = editor.source_label || editor.source || '';
+  const who = editor.source === 'system'
+    ? 'posterly'
+    : editor.source === 'client_review'
+      ? 'a client reviewer'
+      : editor.api_key_id
+        ? `API key ${editor.api_key_name || '(deleted)'}`
+        : editor.name || 'a teammate';
+  return ` by ${who}${via && editor.source !== 'system' ? ` (${via})` : ''}`;
 }
 
 async function postMissing(client: PosterlyClient, input: { post_id: number }): Promise<string> {

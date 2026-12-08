@@ -100,16 +100,16 @@ Setup pages: [poster.ly/claude](https://www.poster.ly/claude).
 
 ## ChatGPT
 
-ChatGPT web talks to the hosted endpoint only. Do not paste the `npx` config into ChatGPT.
+Add posterly in ChatGPT from the plugin listing: https://chatgpt.com/plugins/plugin_asdk_app_6ac675cfa8a0819197c6cd0f08b7d264
+
+Sign in with your posterly account when ChatGPT asks. Do not paste the `npx` config into ChatGPT web.
+
+Developer mode is the advanced alternative. On that custom MCP path, OpenAI's help documents write actions as Business, Enterprise, or Edu, with Pro limited to read and fetch, and no mobile MCP. That limit is not confirmed for the plugin listing.
 
 1. On chatgpt.com open Settings, Security and login, and turn on Developer mode.
 2. Open chatgpt.com/plugins, choose +, Create app, Create MCP App.
 3. Set the server URL to `https://www.poster.ly/api/mcp` and choose OAuth.
 4. Sign in to posterly.
-
-Write actions (`create_post` and other writes) need ChatGPT Business, Enterprise, or Edu. Pro custom MCP is read and fetch only. Custom MCP is web only. There is no mobile MCP.
-
-This is a custom app you add yourself. It is not a one-click directory listing.
 
 Setup pages: [poster.ly/chatgpt](https://www.poster.ly/chatgpt).
 

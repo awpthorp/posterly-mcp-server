@@ -57,6 +57,8 @@ type ManageExtraAccountInput = {
   workspace_id?: string;
   expected_current_extra_accounts?: number;
   expected_interval?: 'month' | 'year';
+  expected_amount_cents?: number;
+  proration_date?: number;
   confirm?: boolean;
   preview_id?: string;
 };
@@ -64,13 +66,15 @@ type ManageExtraAccountInput = {
 export const manageExtraAccountTool = {
   name: 'manage_extra_account',
   description:
-    'Buy, raise, lower, or remove Agency extra-account slots. MONEY: raising charges the saved card. Owner only; billing:write. action=set (extra_accounts = desired TOTAL, 0 removes all; add 20+ at a time). Call without confirm for the quote and preview_id; after the user agrees, call with confirm=true, that preview_id and the expected_ fields from the quote. 3D Secure or a decline returns a payment link; nothing is added.',
+    'Buy, raise, lower, or remove Agency extra-account slots. MONEY: raising charges the saved card exactly the quoted amount. Owner only; billing:write. action=set (extra_accounts = desired TOTAL, 0 removes all; add 20+ at a time). Call without confirm for the quote and preview_id; after the user agrees, call with confirm=true, that preview_id, the expected_ fields and proration_date from the quote. A changed price is refused. 3D Secure or a decline returns a payment link; nothing is added.',
   inputSchema: z.object({
     action: z.enum(['set']),
     extra_accounts: z.number().int().min(0),
     workspace_id: z.string().optional(),
     expected_current_extra_accounts: z.number().int().min(0).optional(),
     expected_interval: z.enum(['month', 'year']).optional(),
+    expected_amount_cents: z.number().int().min(0).optional(),
+    proration_date: z.number().int().min(0).optional(),
     confirm: z.boolean().optional(),
     preview_id: z.string().optional(),
   }),
@@ -81,8 +85,9 @@ export const manageExtraAccountTool = {
     const workspace = call.workspace_id ? { workspace_id: call.workspace_id } : {};
     // A preview is only issued for a change posterly can actually make: price
     // it first, and answer a failed quote with an error and NO preview_id. The
-    // quote's current total and interval are pinned into the previewed args,
-    // so the confirm must repeat them and the API refuses a stale quote.
+    // quote's current total, interval, charge today and proration_date are
+    // pinned into the previewed args, so the confirm must repeat them: the API
+    // refuses a stale quote and charges only the quoted amount.
     let quote: ExtraAccountsQuote | null = null;
     let previewArgs: Record<string, any> = args;
     if (call.confirm !== true) {
@@ -99,6 +104,8 @@ export const manageExtraAccountTool = {
         ...args,
         expected_current_extra_accounts: quote.current_extra_accounts,
         expected_interval: quote.interval,
+        expected_amount_cents: quote.charge_today_cents,
+        proration_date: quote.proration_date,
       };
     }
     return previewThenConfirm({
@@ -115,11 +122,18 @@ export const manageExtraAccountTool = {
           ['extra_accounts', (quote as ExtraAccountsQuote).new_extra_accounts],
           ['expected_current_extra_accounts', (quote as ExtraAccountsQuote).current_extra_accounts],
           ['expected_interval', (quote as ExtraAccountsQuote).interval],
+          ['expected_amount_cents', String((quote as ExtraAccountsQuote).charge_today_cents)],
+          ['proration_date', String((quote as ExtraAccountsQuote).proration_date)],
         ])),
       ].filter(Boolean).join('\n\n'),
       run: async () => {
-        if (typeof call.expected_current_extra_accounts !== 'number' || !call.expected_interval) {
-          throw new Error('Confirm needs expected_current_extra_accounts and expected_interval from the preview. Get a new preview.');
+        if (
+          typeof call.expected_current_extra_accounts !== 'number'
+          || !call.expected_interval
+          || typeof call.expected_amount_cents !== 'number'
+          || typeof call.proration_date !== 'number'
+        ) {
+          throw new Error('Confirm needs expected_current_extra_accounts, expected_interval, expected_amount_cents and proration_date from the preview. Get a new preview.');
         }
         // The same preview_id always maps to the same request_id, so a replayed
         // confirm can never buy twice.
@@ -130,6 +144,8 @@ export const manageExtraAccountTool = {
           extra_accounts: call.extra_accounts,
           expected_current_extra_accounts: call.expected_current_extra_accounts,
           expected_interval: call.expected_interval,
+          expected_amount_cents: call.expected_amount_cents,
+          proration_date: call.proration_date,
           ...(requestId ? { request_id: requestId } : {}),
           ...workspace,
         });
