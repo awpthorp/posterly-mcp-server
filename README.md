@@ -8,6 +8,12 @@ People looking for an Instagram MCP, a TikTok MCP, or a LinkedIn MCP can use thi
 
 The installable package is [`posterly-mcp-server` on npm](https://www.npmjs.com/package/posterly-mcp-server). Source code: [github.com/awpthorp/posterly-mcp-server](https://github.com/awpthorp/posterly-mcp-server). The official MCP Registry name is `io.github.awpthorp/posterly`. Smithery lists the same hosted endpoint: [smithery.ai/servers/awpthorp/posterly](https://smithery.ai/servers/awpthorp/posterly).
 
+## Glama
+
+[![awpthorp/posterly-mcp-server MCP server](https://glama.ai/mcp/servers/awpthorp/posterly-mcp-server/badges/score.svg)](https://glama.ai/mcp/servers/awpthorp/posterly-mcp-server)
+
+On the [Glama listing](https://glama.ai/mcp/servers/awpthorp/posterly-mcp-server) you can browse this server's tools and its quality score, and test it online with the [MCP Inspector](https://glama.ai/mcp/inspector).
+
 ## What you need
 
 - Node.js 20 or newer, for the local `npx` server.
@@ -71,6 +77,17 @@ Clients should use the `npx` block below, or the hosted URL. The clone is the pu
 Leave out `POSTERLY_API_KEY` only when an assistant should start signup first. These public tools work before a key exists: `whoami` with `view` set to `status`, `get_agent_signup_info`, `start_signup`, and `get_signup_session`. They are on the local npm server, not on the hosted endpoint.
 
 The local package exposes the full tool catalog. The hosted endpoint exposes the same catalog without the three signup tools. The current list is on [poster.ly/mcp](https://www.poster.ly/mcp).
+
+## Docker
+
+The Dockerfile in this repository builds the same stdio server for the Docker MCP Catalog. The base image is Node.js 22 LTS on Alpine. The process runs as the `node` user and reads `POSTERLY_API_KEY` from the environment. The image does not contain an API key.
+
+```bash
+docker build -t posterly-mcp-server .
+docker run -i --rm -e POSTERLY_API_KEY=pst_live_your_key_here posterly-mcp-server
+```
+
+`POSTERLY_TOOLSETS` is optional and means the same thing as in the local `npx` config.
 
 ## Claude
 
@@ -171,6 +188,7 @@ Analytics (`list_analytics`) currently supports Instagram, X, Facebook Pages, Li
 - Privacy: [https://www.poster.ly/privacy](https://www.poster.ly/privacy)
 - Terms: [https://www.poster.ly/terms](https://www.poster.ly/terms)
 - npm: [https://www.npmjs.com/package/posterly-mcp-server](https://www.npmjs.com/package/posterly-mcp-server)
+- Security: [SECURITY.md](SECURITY.md)
 
 ## Licence
 
