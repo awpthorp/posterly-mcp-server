@@ -3,7 +3,7 @@
   "name": "io.github.awpthorp/posterly",
   "title": "posterly",
   "description": "Validate, schedule, publish, and analyze social content across 18 platforms with posterly.",
-  "version": "0.71.5",
+  "version": "0.71.6",
   "websiteUrl": "https://www.poster.ly/mcp",
   "icons": [
     {
@@ -22,7 +22,7 @@
     {
       "registryType": "npm",
       "identifier": "posterly-mcp-server",
-      "version": "0.71.5",
+      "version": "0.71.6",
       "transport": {
         "type": "stdio"
       },

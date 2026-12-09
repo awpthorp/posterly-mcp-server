@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+dist
+scripts
+*.md
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+id_ed25519
+npm-debug.log*
+*.tsbuildinfo
+coverage
+.DS_Store
